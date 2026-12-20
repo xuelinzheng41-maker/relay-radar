@@ -297,6 +297,44 @@ a { color: inherit; }
 .rate-tag.neutral { color: var(--muted); }
 .rate-empty { color: var(--faint); font-size: 11.5px; padding: 7px 0; }
 
+/* ---------- model effective price ---------- */
+.price-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 11px; }
+.price-toolbar .note { margin: 0; flex: 1 1 360px; }
+.price-coverage { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 9px; }
+.price-station { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 10px;
+  padding: 4px 7px 4px 4px; background: rgba(255,255,255,.018); }
+.price-station small { color: var(--faint); font-size: 10.5px; line-height: 1.35; }
+.price-warning { color: #ffcf8a; margin: 4px 0 10px; }
+.price-controls { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 8px; }
+.price-controls .input { height: 36px; border-radius: 10px; font-size: 12px; }
+.price-controls #price-search { flex: 1 1 260px; min-width: 190px; }
+.price-controls #price-metric { flex: 1 1 240px; min-width: 190px; }
+.price-metric-note { margin: 0 0 10px; }
+.price-result-note { color: var(--faint); font-size: 11px; margin: 2px 0 10px; }
+.price-model { border: 1px solid var(--line); border-radius: 14px; padding: 12px 13px 10px; background: rgba(5,10,19,.26); margin-bottom: 10px; }
+.price-model-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.price-model-head h4 { margin: 0; font-size: 14px; font-weight: 720; color: var(--text); overflow-wrap: anywhere; }
+.price-model-head .pm-sub { color: var(--faint); font-size: 10.5px; margin-top: 2px; }
+.price-best { text-align: right; color: var(--faint); font-size: 10.5px; line-height: 1.5; flex-shrink: 0; }
+.price-best b { display: block; color: var(--green); font-size: 15px; font-weight: 750; }
+.price-best small { display: block; color: var(--faint); font-size: 10.5px; }
+.price-table-wrap { overflow-x: auto; margin: 0 -3px; }
+.price-table { width: 100%; border-collapse: collapse; font-size: 11.5px; min-width: 620px; }
+.price-table th { text-align: left; color: var(--faint); font-weight: 500; padding: 5px 6px 7px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.price-table td { padding: 8px 6px; border-bottom: 1px solid rgba(148,170,205,.065); color: var(--muted); vertical-align: top; }
+.price-table tr:last-child td { border-bottom: 0; }
+.price-table td.p-station { color: var(--text); font-weight: 650; white-space: nowrap; }
+.price-table td.p-group { max-width: 190px; overflow-wrap: anywhere; line-height: 1.45; }
+.price-table td.p-group code { display: inline-block; margin-top: 2px; color: var(--faint); font: 10.5px var(--mono); }
+.price-table td.p-val { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); }
+.price-table td.p-val.active { color: var(--green); font-weight: 750; }
+.price-table tr.price-best-row td { background: rgba(61,220,151,.045); }
+.price-table tr.price-best-row td.p-station { color: var(--green); }
+.price-flags { display: flex; flex-wrap: wrap; gap: 4px; }
+.price-flag { border: 1px solid rgba(255,180,84,.22); color: var(--amber); border-radius: 6px; padding: 1px 5px; font-size: 10px; white-space: nowrap; background: rgba(255,180,84,.055); }
+.price-flag.neutral { border-color: var(--line); color: var(--faint); background: transparent; }
+.price-more { color: var(--faint); font-size: 10.5px; margin: 7px 0 0; }
+
 /* ---------- toast ---------- */
 .toast { position: fixed; left: 50%; bottom: 28px; z-index: 99; transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
   max-width: min(90vw, 520px); padding: 10px 15px; border-radius: 12px; background: #17273d; border: 1px solid var(--line-2);
@@ -352,6 +390,7 @@ a { color: inherit; }
     <div class="brand"><div class="brand-mark">R</div><div class="brand-name">Relay Radar<small>中转站余额雷达</small></div></div>
     <div class="top-actions">
       <span id="sync-label" class="sync"></span>
+      <button id="prices-btn" class="btn ghost" type="button" title="模型有效价（标准 token 计费）">比价</button>
       <button id="rates-btn" class="btn ghost" type="button">倍率</button>
       <button id="alerts-btn" class="btn ghost" type="button">通知</button>
       <button id="add-station-btn" class="btn ghost" type="button">＋ 新增站点</button>
@@ -417,6 +456,9 @@ a { color: inherit; }
   let busy = false;
   let alertsData = null;
   let ratesData = null;
+  let pricesData = null;
+  let priceQuery = "";
+  let priceMetric = "input";
   let historySeq = 0;
   let alertEditing = null;
   let alertAdding = false;
@@ -725,7 +767,7 @@ a { color: inherit; }
       form += `<div class="inline-actions" style="margin-top:6px;margin-bottom:2px"><span style="display:flex;gap:14px;flex-wrap:wrap">
         <label class="check"><input type="checkbox" id="enabled-${s.id}" ${s.enabled ? "checked" : ""}> 启用监控与通知</label>
         <label class="check"><input type="checkbox" id="spike-${s.id}" ${s.spike_enabled ? "checked" : ""}> 异常消耗提醒</label>
-        ${s.supports_rates ? `<label class="check"><input type="checkbox" id="rate-${s.id}" ${s.rate_enabled ? "checked" : ""}> 分组倍率监控</label>` : ""}
+        ${s.supports_rates ? `<label class="check"><input type="checkbox" id="rate-${s.id}" ${s.rate_enabled ? "checked" : ""}> 分组倍率 / 模型比价</label>` : ""}
       </span></div>`;
       if (s.module === "external") {
         form += `<div class="inline-actions"><span class="note" style="margin:0">只保存在服务器后端，不会再显示。</span>
@@ -1018,6 +1060,191 @@ a { color: inherit; }
     }
   }
 
+  // ---------- model effective price ----------
+  const priceMetricLabels = {
+    input: "有效输入价 · USD / 1M tokens",
+    output: "有效输出价 · USD / 1M tokens",
+    mixed: "输入+输出各半 · 每 1M tokens 组合价",
+    cache90: "高缓存输入 90% · USD / 1M 输入 tokens",
+  };
+  const priceMetricHelp = {
+    input: "按每 100 万输入 tokens 的有效价排序。",
+    output: "按每 100 万输出 tokens 的有效价排序；没有输出价的报价不参与。",
+    mixed: "按 50 万输入 + 50 万输出的合计费用（每 100 万 tokens 组合）排序；缺输出价的报价不参与。",
+    cache90: "按 10 万未命中输入 + 90 万缓存读（合计 100 万输入侧 tokens）排序；缺缓存读价的报价不参与。",
+  };
+  const priceExcludedLabels = {
+    special_expr: "特殊计费表达式", per_call_fixed: "按次/固定价", other_billing: "其他计费",
+    no_priced_group: "无可用分组", image: "图片", per_request: "按请求", non_token: "非 token",
+    subscription_group: "订阅分组", non_usd: "非 USD", missing_price: "缺价格",
+    missing_pricing: "缺定价", invalid_model: "无效模型", invalid_group: "无效分组",
+  };
+  function fmtPrice(v) {
+    if (v == null || !Number.isFinite(Number(v))) return "—";
+    const n = Number(v);
+    const digits = n >= 100 ? 1 : n >= 1 ? 2 : n >= 0.01 ? 3 : 4;
+    return "$" + n.toLocaleString("en-US", { maximumFractionDigits: digits });
+  }
+  function fmtGroupRatio(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return "—";
+    return n.toLocaleString("en-US", { maximumFractionDigits: 5 });
+  }
+  function priceMetricValue(o, metric) {
+    if (!o) return null;
+    if (metric === "output") return o.output != null ? Number(o.output) : null;
+    if (metric === "mixed") return (o.input != null && o.output != null) ? 0.5 * Number(o.input) + 0.5 * Number(o.output) : null;
+    if (metric === "cache90") return (o.input != null && o.cache_read != null) ? 0.1 * Number(o.input) + 0.9 * Number(o.cache_read) : null;
+    return o.input != null ? Number(o.input) : null;
+  }
+  function excludedText(ex) {
+    return Object.keys(ex || {}).filter(k => ex[k]).map(k => `${priceExcludedLabels[k] || k} ${ex[k]}`).join(" · ");
+  }
+  function priceStationStatus(s) {
+    if (!s.rate_enabled) return ["已停用", "paused", "监控开关已关闭", ""];
+    if (!s.enabled) return ["站点暂停", "paused", "站点监控已暂停", ""];
+    if (s.latest_status === "ok") {
+      const ex = excludedText(s.excluded);
+      const exCount = Object.values(s.excluded || {}).reduce((a, b) => a + Number(b || 0), 0);
+      return ["已同步", "ok", `${s.offers_count} 条报价${exCount ? " · 排除 " + exCount + " 项" : ""}`, ex];
+    }
+    if (s.latest_status === "unavailable") return ["未开放定价", "low", "未开启模型定价接口", s.error || ""];
+    if (s.latest_status === "error") return ["读取失败", "error", "读取接口失败", s.error || ""];
+    return ["等待同步", "pending", "尚未采集", ""];
+  }
+  function renderPriceResults() {
+    const box = $("#price-results");
+    if (!box || !pricesData) return;
+    const stations = pricesData.stations || [];
+    const all = [];
+    for (const st of stations) {
+      if (st.latest_status !== "ok") continue;
+      for (const o of st.offers || []) all.push(Object.assign({}, o, { station_name: st.name, station_id: st.id }));
+    }
+    if (!all.length) {
+      box.innerHTML = `<div class="empty-note">还没有模型有效价数据。点击「刷新全部报价」，或等待首次自动采集。</div>`;
+      return;
+    }
+    const groups = new Map();
+    let eligibleOffers = 0;
+    for (const o of all) {
+      const val = priceMetricValue(o, priceMetric);
+      if (val == null) continue;
+      const key = String(o.model || "").toLowerCase();
+      if (!key) continue;
+      let g = groups.get(key);
+      if (!g) { g = { key, model: o.model, platforms: new Set(), offers: [] }; groups.set(key, g); }
+      if (o.platform) g.platforms.add(o.platform);
+      g.offers.push(Object.assign({}, o, { _metric: val }));
+      eligibleOffers++;
+    }
+    const q = priceQuery.trim().toLowerCase();
+    let models = Array.from(groups.values()).filter(g =>
+      !q || g.model.toLowerCase().includes(q) || Array.from(g.platforms).some(p => String(p).toLowerCase().includes(q))
+    );
+    models.sort((a, b) => Math.min(...a.offers.map(x => x._metric)) - Math.min(...b.offers.map(x => x._metric)));
+    const totalModels = models.length;
+    const limit = q ? 60 : 25;
+    const shown = models.slice(0, limit);
+    if (!shown.length) {
+      box.innerHTML = `<div class="empty-note">没有找到符合「${esc(priceQuery.trim())}」且包含所选价格口径的模型。</div>`;
+      return;
+    }
+    const metricName = priceMetricLabels[priceMetric];
+    const showMetricCol = ["mixed", "cache90"].includes(priceMetric);
+    const note = `当前共 ${totalModels} 个模型、${eligibleOffers} 条符合口径的报价${q ? "（匹配搜索）" : ""}；显示 ${shown.length} 个${totalModels > shown.length ? "，可输入模型名缩小范围" : ""}。`;
+    const cards = shown.map(g => {
+      const platforms = Array.from(g.platforms);
+      const offers = g.offers.slice().sort((a, b) =>
+        a._metric - b._metric || String(a.station_name).localeCompare(String(b.station_name)) || String(a.group).localeCompare(String(b.group))
+      );
+      const bestVal = offers[0]._metric;
+      const best = offers[0];
+      const rows = offers.slice(0, 10).map(o => {
+        const isBest = Math.abs(o._metric - bestVal) <= Math.max(1e-9, Math.abs(bestVal) * 1e-9);
+        const flags = (o.flags || []).map(f => `<span class="price-flag">${esc(f)}</span>`).join("") || `<span class="price-flag neutral">标准</span>`;
+        return `<tr class="${isBest ? "price-best-row" : ""}">
+          <td class="p-station">${esc(o.station_name)}</td>
+          <td class="p-group">${esc(o.group)}<br><code>×${esc(fmtGroupRatio(o.group_ratio))}</code></td>
+          ${showMetricCol ? `<td class="p-val ${isBest ? "active" : ""}">${esc(fmtPrice(o._metric))}</td>` : ""}
+          <td class="p-val ${!showMetricCol && priceMetric === "input" && isBest ? "active" : ""}">${esc(fmtPrice(o.input))}</td>
+          <td class="p-val ${!showMetricCol && priceMetric === "output" && isBest ? "active" : ""}">${esc(fmtPrice(o.output))}</td>
+          <td class="p-val">${esc(fmtPrice(o.cache_read))}</td>
+          <td><div class="price-flags">${flags}</div></td>
+        </tr>`;
+      }).join("");
+      return `<div class="price-model" data-model="${esc(g.key)}">
+        <div class="price-model-head">
+          <div><h4>${esc(g.model)}</h4><div class="pm-sub">${esc(platforms.join(" / ") || "平台未标注")} · ${offers.length} 条报价</div></div>
+          <div class="price-best">最低${priceMetric === "mixed" ? "组合价" : priceMetric === "cache90" ? "缓存输入价" : priceMetric === "output" ? "输出价" : "输入价"} <b>${esc(fmtPrice(best._metric))}</b><small>${esc(best.station_name)} · ${esc(best.group)}</small></div>
+        </div>
+        <div class="price-table-wrap"><table class="price-table">
+          <thead><tr><th>站点</th><th>分组 / 分组倍率</th>${showMetricCol ? `<th>${esc(priceMetric === "cache90" ? "缓存输入价" : "组合价")}</th>` : ""}<th>输入</th><th>输出</th><th>缓存读</th><th>说明</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+        ${offers.length > 10 ? `<div class="price-more">仅展示最低的前 10 条；该模型在本口径下共有 ${offers.length} 条报价。</div>` : ""}
+      </div>`;
+    }).join("");
+    box.innerHTML = `<div class="price-result-note">${esc(note)}</div><div class="price-metric-note note">${esc(priceMetricHelp[priceMetric])}</div>${cards}`;
+  }
+  function renderPricesModal() {
+    if (!pricesData) return;
+    const stations = pricesData.stations || [];
+    const autoMin = Math.max(1, Math.round((pricesData.poll_seconds || 1800) / 60));
+    const coverage = stations.map(s => {
+      const [status, cls, meta, title] = priceStationStatus(s);
+      return `<span class="price-station" title="${esc(title || meta)}"><span class="pill ${cls}">${esc(s.name)}</span><small>${esc(status)} · ${esc(meta)}</small></span>`;
+    }).join("");
+    const missing = stations.filter(s => s.latest_status === "unavailable" && s.enabled && s.rate_enabled).map(s => s.name);
+    const options = Object.keys(priceMetricLabels).map(k =>
+      `<option value="${k}" ${priceMetric === k ? "selected" : ""}>${esc(priceMetricLabels[k])}</option>`
+    ).join("");
+    const body = `<div class="price-toolbar">
+        <p class="note">每 ${autoMin} 分钟只读各站定价接口。仅纳入<b>标准按 token 计费</b>、且可自动折算的报价：NewAPI 特殊计费表达式 / 按次 / 图片、Sub2API 订阅 / 按次 / 图片不参与排名；长上下文阶梯按基础档，分时倍率只标注。全程 GET，不调用模型、不消耗额度。</p>
+        <button class="btn ghost" type="button" data-prices-refresh>刷新全部报价</button>
+      </div>
+      <div class="price-coverage">${coverage || `<span class="note">还没有外部站</span>`}</div>
+      ${missing.length ? `<p class="note price-warning">未纳入自动比价：${esc(missing.join("、"))}（站点未开启 Model Plaza，只能看到分组倍率）。</p>` : ""}
+      <div class="price-controls">
+        <input class="input" id="price-search" type="search" placeholder="搜索模型名 / 平台，例如 claude、gpt、gemini" value="${esc(priceQuery)}" autocomplete="off" spellcheck="false">
+        <select class="input" id="price-metric" aria-label="比价口径">${options}</select>
+      </div>
+      <div id="price-results"></div>`;
+    openModal("模型有效价 · 标准 token 报价", "统一折算为 USD / 1M tokens，便于同模型跨站比价；特殊计费与未开放站点不硬凑。实际扣费以各站账单为准。", body,
+      `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
+    renderPriceResults();
+  }
+  async function reloadPrices(silent = false) {
+    try {
+      pricesData = await api("/api/prices");
+      renderPricesModal();
+    } catch (e) {
+      if (silent) {
+        openModal("模型有效价", "", `<p class="rate-error">读取失败：${esc(e.message || "未知错误")}</p>`,
+          `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
+      } else showToast(e.message || "读取模型报价失败", true);
+    }
+  }
+  async function openPrices() {
+    pricesData = null;
+    openModal("模型有效价", "正在读取各站模型报价…", `<div class="empty-note">加载中…</div>`,
+      `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
+    await reloadPrices(true);
+  }
+  async function refreshPrices() {
+    const btn = $("[data-prices-refresh]");
+    const orig = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "刷新中…"; }
+    try {
+      pricesData = await api("/api/prices/refresh", { method: "POST", body: {} });
+      renderPricesModal();
+      showToast("模型报价已刷新");
+    } catch (e) {
+      showToast(e.message || "刷新模型报价失败", true);
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
   // ---------- add station ----------
   function readAddStationForm() {
     return {
@@ -1058,7 +1285,7 @@ a { color: inherit; }
         <div class="form-item"><label for="add-days">预计可用天数线（可选）</label>
           <input class="input" id="add-days" type="number" step="0.5" min="0" max="365" value="3" placeholder="清空关闭"></div>
         <div class="form-item full"><label class="check"><input type="checkbox" id="add-spike" checked> 启用异常消耗提醒（近 1 小时消耗远高于平时时通知）</label></div>
-        <div class="form-item full"><label class="check"><input type="checkbox" id="add-rate" checked> 启用分组倍率监控（Sub2API / NewAPI 系，只读分组倍率、变化时通知）</label></div>
+        <div class="form-item full"><label class="check"><input type="checkbox" id="add-rate" checked> 启用分组倍率与模型比价监控（只读分组 / 定价接口，不调用模型）</label></div>
         <div class="form-item full"><label>显示单位</label>
           <div class="note" style="margin:8px 0 0">NewAPI 自动按站点配置显示 ¥ / $ / 其它；Sub2API 按 $ 显示。</div></div>
       </div>
@@ -1399,6 +1626,7 @@ a { color: inherit; }
   $("#refresh-btn").addEventListener("click", () => doRefresh(null));
   $("#settings-btn").addEventListener("click", () => openSettings());
   $("#add-station-btn").addEventListener("click", () => openAddStation());
+  $("#prices-btn").addEventListener("click", () => openPrices());
   $("#rates-btn").addEventListener("click", () => openRates());
   $("#alerts-btn").addEventListener("click", () => openAlerts());
   for (const id of ["external-grid", "self-grid"]) {
@@ -1433,6 +1661,7 @@ a { color: inherit; }
     if (e.target.closest("[data-rates-refresh]")) { refreshRates(null); return; }
     const rateRefresh = e.target.closest("[data-rate-refresh]");
     if (rateRefresh) { refreshRates(Number(rateRefresh.dataset.rateRefresh)); return; }
+    if (e.target.closest("[data-prices-refresh]")) { refreshPrices(); return; }
     const tgChat = e.target.closest("[data-tg-chat]");
     if (tgChat) {
       const inp = $("#alert-telegram-chat");
@@ -1446,6 +1675,10 @@ a { color: inherit; }
   $("#modal-body").addEventListener("change", (e) => {
     if (e.target.id === "add-adapter") syncAddAdapterFields();
     else if (e.target.id === "alert-kind") syncAlertKindFields();
+    else if (e.target.id === "price-metric") { priceMetric = e.target.value || "input"; renderPriceResults(); }
+  });
+  $("#modal-body").addEventListener("input", (e) => {
+    if (e.target.id === "price-search") { priceQuery = e.target.value || ""; renderPriceResults(); }
   });
   $("#modal-foot").addEventListener("click", (e) => {
     const csvBtn = e.target.closest("[data-history-csv]");

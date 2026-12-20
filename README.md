@@ -11,6 +11,7 @@
 - **消耗账本 + 耗尽预测**：相邻成功样本做差，余额下降计为消耗，充值/赠送单独识别且不计入负消耗；展示今日/本月消耗、区间日均、按近 24h 速度估算的预计可用天数（数据不足或无明显消耗时明确标注，不硬算）
 - **异常消耗告警**：最近 1 小时消耗 ≥ 3× 活跃小时基线（过去 7 天正消耗桶的中位数）且 ≥ 当前余额 5% 时通知；基线覆盖不足 24h 不判断，充值不计入消耗，独立 60 分钟冷却与每站开关
 - **分组倍率监控**：每 30 分钟只读 NewAPI `/api/user/self/groups` 的 `ratio` 与 Sub2API `/api/v1/groups/available` 的 `rate_multiplier`；首次建基线不通知，之后分组倍率涨跌、新增、移除会汇总推送；每站可开关，只 GET 不调用模型
+- **模型有效价（比价）**：顶部「比价」按模型聚合标准 token 报价，统一折算为 USD / 1M tokens；NewAPI 自动读 `/api/pricing` 的 `model_ratio`、输出/缓存倍率和 `enable_groups`，Sub2API 在开启 Model Plaza 的站读 `/api/v1/model-plaza` 并乘分组倍率。支持有效输入/输出/混合/90% 缓存读口径；只纳入口径明确的标准 token 计费，特殊计费表达式、按次/图片、订阅分组和非 USD 单独排除
 - **通用外部站适配**：
   - `newapi`：`/api/user/self` 的 `quota`，按 `/api/status` 的 `quota_per_unit` + `quota_display_type`（CNY / USD / CUSTOM / TOKENS）换算
   - `sub2api`：`/api/v1/auth/me` 的 `balance`，支持 `refresh_token` 自动续期
@@ -102,6 +103,7 @@ sudo systemctl enable --now relay-radar
 | `RELAY_RADAR_SPIKE_MIN_BASELINE_HOURS` | `24` | 至少需要多少小时历史才判断异常 |
 | `RELAY_RADAR_SPIKE_COOLDOWN_SECONDS` | `3600` | 同一站异常消耗提醒冷却 |
 | `RELAY_RADAR_RATE_POLL_SECONDS` | `1800` | 分组倍率轮询间隔（秒，最小 60） |
+| `RELAY_RADAR_PRICE_POLL_SECONDS` | `1800` | 模型有效价轮询间隔（秒，最小 60） |
 | `RELAY_RADAR_WB_CONFIG` | `/opt/workbuddy2api-panel/config.json` | WorkBuddy2API 配置文件（读取其中 `api_key`） |
 | `RELAY_RADAR_WB_URL` | `http://127.0.0.1:7863` | WorkBuddy2API 网关地址 |
 | `RELAY_RADAR_QODER_ACCOUNTS` | `/opt/qoder2api-hub/accounts` | Qoder2API 账号 JSON 目录（读取 `credits`） |
@@ -139,6 +141,17 @@ Telegram 配置：先在 Telegram 里给 Bot 发一条 `/start` 消息，面板�
 3. NewAPI 系读取 `/api/user/self/groups`（`ratio`，非数字如 `auto` 也保留展示但不参与数值涨跌）；Sub2API 系读取 `/api/v1/groups/available`（`rate_multiplier`、平台、说明）；`/api/v1/groups/rates` 为空时不使用
 4. 首次成功读取只建基线；与上次成功结果对比，倍率变化、新增、移除写入变更记录并汇总发送一条「倍率变更」通知；仅说明文字变化不通知
 5. 读取失败保留上次成功基线并显示错误，不推送重复告警；仅支持 NewAPI / Sub2API 系外部站，自部署和缺少分组倍率的站自动跳过
+
+### 模型有效价（比价）
+
+1. 顶部「比价」打开模型有效价视图；它与顶栏「倍率」的分组倍率监控相互独立，但沿用同一站点监控开关
+2. 自动来源：
+   - NewAPI 系（BearLab / 通用 `newapi`）：`/api/pricing`，仅纳入 `quota_type=0` 且无特殊 `billing_expr` 的标准比率模型；按 `model_ratio × $2/1M × 生效分组倍率` 折算输入价，再用 `completion_ratio`、`cache_ratio`、`create_cache_ratio` 折算输出/缓存价；若站点返回 `group_model_ratio` 覆盖值则优先使用并标注
+   - Sub2API 系：`/api/v1/model-plaza`（仅站点后台启用 Model Plaza 时可用；未开启返回 404，显示「未开放定价」），只纳入 `billing_mode=token`、标准订阅分组、USD 的报价；用实收基础价 × 分组/用户倍率折算，长上下文多档按基础档并标注，分时/高峰倍率只标注不假设当前时段
+3. 不参与自动排名：NewAPI `billing_expr` 特殊表达式、按次固定价、图片/视频；Sub2API 图片、按次/请求、订阅分组、非 USD；站点未开放模型定价接口时不会硬凑价格
+4. 统一单位 **USD / 1M tokens**，支持按有效输入价、输出价、输入输出各半组合价、90% 缓存读输入价排序；仅用于同模型跨站参考，实际扣费以站点账单为准
+5. NewAPI 标准比率折算依赖其通用 `model_ratio` 口径；Sub2API `model-plaza` 的 `pricing` 在实测中未乘分组倍率，故代码显式乘分组倍率/用户专属倍率。站点自定义充值折扣、额外赠送、混合阶梯等不会折算进该参考价
+6. 每 30 分钟自动采集；支持「刷新全部报价」。只读 GET，不调用模型、不消耗余额；现有分组倍率监控和告警不受影响
 
 ### 通用登录助手 v0.2.1
 
@@ -201,6 +214,7 @@ python3 tests/test_health_alerts.py
 python3 tests/test_consumption.py
 python3 tests/test_spike.py
 python3 tests/test_rates.py
+python3 tests/test_prices.py
 ```
 
 ## License

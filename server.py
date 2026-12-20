@@ -69,10 +69,13 @@ SPIKE_MIN_BASELINE_HOURS = min(
 SPIKE_COOLDOWN_SECONDS = max(0, int(os.environ.get("RELAY_RADAR_SPIKE_COOLDOWN_SECONDS", "3600")))
 RATE_POLL_SECONDS = max(60, int(os.environ.get("RELAY_RADAR_RATE_POLL_SECONDS", "1800")))
 RATE_RETENTION_DAYS = 90
+PRICE_POLL_SECONDS = max(60, int(os.environ.get("RELAY_RADAR_PRICE_POLL_SECONDS", "1800")))
+PRICE_RETENTION_DAYS = 90
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
 REFRESH_LOCK = threading.Lock()
 RATE_LOCK = threading.Lock()
+PRICE_LOCK = threading.Lock()
 STOP = threading.Event()
 ALERT_QUEUE: "queue.Queue[dict]" = queue.Queue()
 
@@ -188,6 +191,20 @@ CREATE TABLE IF NOT EXISTS rate_changes (
   new_text TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_rate_changes_station ON rate_changes(station_id, id DESC);
+CREATE TABLE IF NOT EXISTS price_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  source TEXT,
+  currency TEXT,
+  offers_json TEXT,
+  models_count INTEGER NOT NULL DEFAULT 0,
+  offers_count INTEGER NOT NULL DEFAULT 0,
+  excluded_json TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_price_snapshots_station ON price_snapshots(station_id, id DESC);
 """
 
 
@@ -765,6 +782,221 @@ def rates_sub2api(st) -> tuple[list[dict], dict]:
 RATE_COLLECTORS = {
     "bearlab": rates_newapi, "newapi": rates_newapi,
     "tokenfree": rates_sub2api, "sub2api": rates_sub2api,
+}
+
+
+# --------------------------------------------------------------------------
+# model effective pricing (standard token offers only)
+# --------------------------------------------------------------------------
+
+NEWAPI_RATIO_USD_PER_MILLION = 2.0
+
+
+def _per_million(v, default=None):
+    num = _parse_number(v)
+    return round(num * 1_000_000.0, 8) if num is not None else default
+
+
+def _offer_base(model_name: str, platform: str, group: str, group_ratio: float,
+                base_input, base_output, base_cache_read, base_cache_write,
+                official_input=None, official_output=None, tiers_count=1,
+                time_variable=False, flags=None, currency="USD") -> dict:
+    ratio = float(group_ratio)
+    def mult(v):
+        return round(float(v) * ratio, 8) if v is not None else None
+    return {
+        "model": str(model_name)[:160], "platform": str(platform or "")[:32],
+        "group": str(group)[:120], "group_ratio": round(ratio, 8),
+        "currency": currency,
+        "base_input": round(float(base_input), 8) if base_input is not None else None,
+        "base_output": round(float(base_output), 8) if base_output is not None else None,
+        "base_cache_read": round(float(base_cache_read), 8) if base_cache_read is not None else None,
+        "base_cache_write": round(float(base_cache_write), 8) if base_cache_write is not None else None,
+        "input": mult(base_input), "output": mult(base_output),
+        "cache_read": mult(base_cache_read), "cache_write": mult(base_cache_write),
+        "official_input": round(float(official_input), 8) if official_input is not None else None,
+        "official_output": round(float(official_output), 8) if official_output is not None else None,
+        "tiers_count": int(tiers_count), "has_tiers": int(tiers_count) > 1,
+        "time_variable": bool(time_variable), "flags": list(flags or []),
+    }
+
+
+def pricing_newapi(st) -> dict:
+    """Standard-ratio NewAPI models only; billing expressions are counted, never guessed."""
+    base = normalize_site_url(st["base_url"], "newapi")
+    auth, mode = _newapi_auth_headers(st["token"])
+    resp = http_json(base + "/api/pricing", None, use_proxy=True, timeout=25,
+                     extra_headers={"Referer": base + "/", **auth})
+    if isinstance(resp, dict) and resp.get("success") is False:
+        raise AdapterError("定价接口返回失败：%s" % str(resp.get("message") or "")[:140], "error")
+    # Do not use _unwrap here: NewAPI keeps group_ratio/group_model_ratio beside data.
+    payload = resp if isinstance(resp, dict) else {}
+    data = payload.get("data") if isinstance(payload.get("data"), list) else (resp if isinstance(resp, list) else None)
+    if not isinstance(data, list):
+        raise AdapterError("定价接口未返回模型列表（顶层字段：%s）" % _top_keys(resp), "parse")
+    if not data:
+        raise AdapterError("定价接口返回的模型列表为空", "parse")
+    raw_gr = payload.get("group_ratio") or {}
+    group_ratio = {}
+    if isinstance(raw_gr, dict):
+        for g, v in raw_gr.items():
+            n = _parse_number(v)
+            if n is not None and n > 0:
+                group_ratio[str(g)] = float(n)
+    if not group_ratio:
+        raise AdapterError("定价接口未识别到分组倍率 group_ratio", "parse")
+    overrides = payload.get("group_model_ratio") or {}
+    if not isinstance(overrides, dict):
+        overrides = {}
+    offers = []
+    excluded = {}
+
+    def bump(reason):
+        excluded[reason] = excluded.get(reason, 0) + 1
+
+    for m in data:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("model_name") or "").strip()
+        if not name:
+            bump("invalid_model")
+            continue
+        qt = m.get("quota_type")
+        ratio_raw = _parse_number(m.get("model_ratio"))
+        model_price = _parse_number(m.get("model_price")) or 0.0
+        if qt == 1 or model_price > 0:
+            bump("per_call_fixed")
+            continue
+        if (m.get("billing_mode") or "") == "tiered_expr" or m.get("billing_expr"):
+            bump("special_expr")
+            continue
+        if qt != 0 or ratio_raw is None or ratio_raw <= 0:
+            bump("other_billing")
+            continue
+        ratio = float(ratio_raw)
+        completion = _parse_number(m.get("completion_ratio"))
+        cache_ratio = _parse_number(m.get("cache_ratio"))
+        create_ratio = _parse_number(m.get("create_cache_ratio"))
+        base_input = NEWAPI_RATIO_USD_PER_MILLION * ratio
+        base_output = base_input * completion if completion is not None and completion > 0 else None
+        base_cache_read = base_input * cache_ratio if cache_ratio is not None and cache_ratio >= 0 else None
+        base_cache_write = base_input * create_ratio if create_ratio is not None and create_ratio >= 0 else None
+        added = False
+        for g in (m.get("enable_groups") or []):
+            if not isinstance(g, str):
+                continue
+            effective_ratio = group_ratio.get(g)
+            override = None
+            gm = overrides.get(g)
+            if isinstance(gm, dict) and name in gm:
+                override = _parse_number(gm.get(name))
+            flags = []
+            if override is not None and override > 0:
+                effective_ratio = float(override)
+                flags.append("模型专属倍率")
+            if effective_ratio is None or effective_ratio <= 0:
+                continue
+            offers.append(_offer_base(
+                name, "", g, effective_ratio, base_input, base_output,
+                base_cache_read, base_cache_write, flags=flags,
+            ))
+            added = True
+        if not added:
+            bump("no_priced_group")
+    return {
+        "source": "newapi_pricing", "currency": "USD",
+        "models_count": len(data), "group_count": len(group_ratio),
+        "offers": offers, "excluded": excluded, "auth": mode,
+    }
+
+
+def pricing_sub2api(st) -> dict:
+    """Sub2API Model Plaza standard token offers: base pricing x applicable group rate."""
+    try:
+        raw = _sub2api_get(st, "/api/v1/model-plaza", timeout=25)
+    except AdapterError as e:
+        if e.status == 404:
+            raise AdapterError("站点未开启 Model Plaza（/api/v1/model-plaza 返回 404），无法自动读取模型价格", "unavailable", 404)
+        raise
+    payload = _unwrap(raw)
+    groups = payload.get("groups") if isinstance(payload, dict) else None
+    if not isinstance(groups, list):
+        raise AdapterError("模型广场未返回 groups", "parse")
+    if not groups:
+        raise AdapterError("模型广场没有当前账号可见的分组", "parse")
+    offers = []
+    excluded = {}
+
+    def bump(reason):
+        excluded[reason] = excluded.get(reason, 0) + 1
+
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        gname = str(g.get("name") or "").strip()
+        rate_raw = _parse_number(g.get("rate_multiplier"))
+        user_rate = _parse_number(g.get("user_rate_multiplier"))
+        eff_rate = user_rate if user_rate is not None else rate_raw
+        if not gname or eff_rate is None or eff_rate <= 0:
+            bump("invalid_group")
+            continue
+        sub_type = str(g.get("subscription_type") or "standard")
+        for m in (g.get("models") or []):
+            if not isinstance(m, dict):
+                continue
+            name = str(m.get("name") or "").strip()
+            p = m.get("pricing")
+            if not name or not isinstance(p, dict):
+                bump("missing_pricing")
+                continue
+            mode = str(p.get("billing_mode") or "")
+            if mode != "token":
+                bump("image" if mode == "image" else ("per_request" if mode == "per_request" else "non_token"))
+                continue
+            if sub_type != "standard":
+                bump("subscription_group")
+                continue
+            cur = str(p.get("pricing_currency") or g.get("pricing_currency") or "USD")
+            if cur.upper() != "USD":
+                bump("non_usd")
+                continue
+            base_input = _per_million(p.get("input_price"))
+            if base_input is None or base_input <= 0:
+                bump("missing_price")
+                continue
+            base_output = _per_million(p.get("output_price"))
+            base_cache_read = _per_million(p.get("cache_read_price"))
+            base_cache_write = _per_million(p.get("cache_write_price"))
+            off = m.get("official_pricing") if isinstance(m.get("official_pricing"), dict) else {}
+            official_input = _per_million(off.get("input_price"))
+            official_output = _per_million(off.get("output_price"))
+            intervals = p.get("intervals")
+            tiers = len(intervals) if isinstance(intervals, list) and intervals else 1
+            time_var = bool(m.get("time_pricing")) or bool(g.get("peak_rate_enabled"))
+            flags = []
+            if tiers > 1:
+                flags.append("长上下文 %d 档" % tiers)
+            if time_var:
+                flags.append("分时/高峰倍率")
+            if user_rate is not None:
+                flags.append("用户专属倍率")
+            offers.append(_offer_base(
+                name, str(m.get("platform") or ""), gname, eff_rate,
+                base_input, base_output, base_cache_read, base_cache_write,
+                official_input=official_input, official_output=official_output,
+                tiers_count=tiers, time_variable=time_var, flags=flags, currency="USD",
+            ))
+    return {
+        "source": "sub2api_model_plaza", "currency": "USD",
+        "models_count": len({str(m.get("name")) for g in groups if isinstance(g, dict)
+                             for m in (g.get("models") or []) if isinstance(m, dict) and m.get("name")}),
+        "group_count": len(groups), "offers": offers, "excluded": excluded,
+    }
+
+
+PRICE_COLLECTORS = {
+    "bearlab": pricing_newapi, "newapi": pricing_newapi,
+    "tokenfree": pricing_sub2api, "sub2api": pricing_sub2api,
 }
 
 
@@ -1563,6 +1795,149 @@ def rates_payload() -> dict:
         })
     conn.close()
     return {"server_time": int(time.time()), "poll_seconds": RATE_POLL_SECONDS, "stations": stations}
+
+
+def _prune_price_snapshots(conn, station_id: int, now: int) -> None:
+    conn.execute("DELETE FROM price_snapshots WHERE ts < ?", (now - PRICE_RETENTION_DAYS * 86400,))
+    conn.execute(
+        "DELETE FROM price_snapshots WHERE station_id=? AND id NOT IN ("
+        "SELECT id FROM price_snapshots WHERE station_id=? ORDER BY id DESC LIMIT 5000)",
+        (station_id, station_id),
+    )
+
+
+def sync_station_prices(station_id: int, now: int | None = None) -> bool:
+    """Collect standard token offers for one station and store a new snapshot."""
+    conn = db()
+    st = station_by_id(conn, station_id)
+    conn.close()
+    if st is None or not st["enabled"] or not st["rate_enabled"]:
+        return False
+    fn = PRICE_COLLECTORS.get(st["adapter"])
+    if fn is None:
+        return False
+    now = int(now or time.time())
+    try:
+        result = fn(st)
+    except AdapterError as e:
+        status = "unavailable" if (e.kind == "unavailable" or e.status == 404) else "error"
+        conn = db()
+        conn.execute(
+            "INSERT INTO price_snapshots(station_id,ts,status,source,currency,offers_json,"
+            "models_count,offers_count,excluded_json,error) VALUES(?,?,?,?,?,NULL,0,0,NULL,?)",
+            (station_id, now, status, "model_pricing", "USD", str(e)[:500]),
+        )
+        _prune_price_snapshots(conn, station_id, now)
+        conn.commit()
+        conn.close()
+        print("[prices] %s %s: %s" % (st["adapter"], status, str(e)[:140]), flush=True)
+        return False
+    except Exception as e:
+        conn = db()
+        conn.execute(
+            "INSERT INTO price_snapshots(station_id,ts,status,source,currency,offers_json,"
+            "models_count,offers_count,excluded_json,error) VALUES(?,?,?,?,?,NULL,0,0,NULL,?)",
+            (station_id, now, "error", "model_pricing", "USD", "内部定价采集错误：%s" % type(e).__name__),
+        )
+        _prune_price_snapshots(conn, station_id, now)
+        conn.commit()
+        conn.close()
+        print("[prices] %s unexpected %s" % (st["adapter"], type(e).__name__), flush=True)
+        return False
+    offers = result.get("offers") or []
+    excluded = result.get("excluded") or {}
+    conn = db()
+    try:
+        conn.execute(
+            "INSERT INTO price_snapshots(station_id,ts,status,source,currency,offers_json,"
+            "models_count,offers_count,excluded_json,error) VALUES(?,?,'ok',?,?,?,?,?,?,NULL)",
+            (station_id, now, result.get("source") or "model_pricing",
+             result.get("currency") or "USD", json.dumps(offers, ensure_ascii=False),
+             int(result.get("models_count") or 0), len(offers),
+             json.dumps(excluded, ensure_ascii=False)),
+        )
+        _prune_price_snapshots(conn, station_id, now)
+        conn.commit()
+    finally:
+        conn.close()
+    print("[prices] %s ok models=%d offers=%d excluded=%s" % (
+        st["adapter"], int(result.get("models_count") or 0), len(offers),
+        ",".join("%s:%s" % (k, v) for k, v in sorted(excluded.items())) or "none"), flush=True)
+    return True
+
+
+def sync_all_prices(now: int | None = None) -> None:
+    conn = db()
+    ids = [r["id"] for r in conn.execute(
+        "SELECT id FROM stations WHERE enabled=1 AND rate_enabled=1"
+        " AND adapter IN ('bearlab','tokenfree','newapi','sub2api') ORDER BY sort,id"
+    ).fetchall()]
+    conn.close()
+    for sid in ids:
+        if STOP.is_set():
+            break
+        sync_station_prices(sid, now=now)
+
+
+def price_loop() -> None:
+    STOP.wait(12)
+    while not STOP.is_set():
+        if PRICE_LOCK.acquire(timeout=1):
+            try:
+                sync_all_prices()
+            finally:
+                PRICE_LOCK.release()
+        STOP.wait(PRICE_POLL_SECONDS)
+
+
+def prices_payload() -> dict:
+    conn = db()
+    supported = tuple(PRICE_COLLECTORS.keys())
+    rows = conn.execute(
+        "SELECT * FROM stations WHERE adapter IN (%s) ORDER BY sort,id" % ",".join("?" for _ in supported),
+        supported,
+    ).fetchall()
+    stations = []
+    for st in rows:
+        sid = st["id"]
+        last = conn.execute(
+            "SELECT ts,status,source,currency,offers_json,models_count,offers_count,excluded_json,error"
+            " FROM price_snapshots WHERE station_id=? ORDER BY id DESC LIMIT 1", (sid,)
+        ).fetchone()
+        last_ok = conn.execute(
+            "SELECT ts FROM price_snapshots WHERE station_id=? AND status='ok' ORDER BY id DESC LIMIT 1",
+            (sid,),
+        ).fetchone()
+        offers, excluded = [], {}
+        status = "pending"
+        if last is not None:
+            status = last["status"]
+            if status == "ok":
+                try:
+                    offers = json.loads(last["offers_json"] or "[]")
+                except Exception:
+                    offers = []
+                try:
+                    excluded = json.loads(last["excluded_json"] or "{}")
+                except Exception:
+                    excluded = {}
+        stations.append({
+            "id": sid, "name": st["name"], "adapter": st["adapter"], "base_url": st["base_url"],
+            "enabled": bool(st["enabled"]), "rate_enabled": bool(st["rate_enabled"]),
+            "latest_ts": last["ts"] if last is not None else None,
+            "latest_status": status,
+            "latest_ok_ts": last_ok["ts"] if last_ok is not None else None,
+            "source": last["source"] if last is not None else None,
+            "currency": last["currency"] if last is not None else "USD",
+            "models_count": int(last["models_count"] or 0) if last is not None and status == "ok" else 0,
+            "offers_count": len(offers),
+            "offers": offers if status == "ok" else [],
+            "excluded": excluded if status == "ok" else {},
+            "error": last["error"] if last is not None and status != "ok" else None,
+        })
+    conn.close()
+    return {"server_time": int(time.time()), "poll_seconds": PRICE_POLL_SECONDS,
+            "unit": "USD / 1M tokens", "stations": stations}
 
 
 def alert_worker() -> None:
@@ -2473,6 +2848,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, rates_payload())
             return
+        if path == "/api/prices":
+            if not self._require_auth():
+                return
+            self._json(200, prices_payload())
+            return
         m = re.fullmatch(r"/api/stations/(\d+)/history(?:\.csv)?", path)
         if m:
             if not self._require_auth():
@@ -2598,6 +2978,32 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 RATE_LOCK.release()
             self._json(200, rates_payload())
+            return
+        if path == "/api/prices/refresh":
+            data = self._read_json() or {}
+            sid = data.get("id")
+            if not PRICE_LOCK.acquire(timeout=1):
+                self._error(409, "模型报价刷新正在进行，请稍后再试")
+                return
+            try:
+                if sid is None:
+                    sync_all_prices()
+                else:
+                    try:
+                        sid = int(sid)
+                    except (TypeError, ValueError):
+                        self._error(400, "id 无效")
+                        return
+                    conn = db()
+                    exists = station_by_id(conn, sid) is not None
+                    conn.close()
+                    if not exists:
+                        self._error(404, "站点不存在")
+                        return
+                    sync_station_prices(sid)
+            finally:
+                PRICE_LOCK.release()
+            self._json(200, prices_payload())
             return
         if path == "/api/alerts/telegram/discover":
             data = self._read_json()
@@ -2870,6 +3276,7 @@ def main():
     init_db()
     threading.Thread(target=auto_loop, name="auto-collector", daemon=True).start()
     threading.Thread(target=rate_loop, name="rate-monitor", daemon=True).start()
+    threading.Thread(target=price_loop, name="price-monitor", daemon=True).start()
     threading.Thread(target=alert_worker, name="alert-worker", daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
