@@ -3,13 +3,14 @@
 一个页面看清多个 AI 中转站的余额，也能同时看自部署网关的账号积分。  
 **Python 3.10+ 标准库 + SQLite，零第三方依赖，单个进程即可运行。**
 
-支持外部中转站（NewAPI / Sub2API 系）与自部署服务，内置消耗账本与耗尽预测、可用天数提醒、历史曲线、异常/恢复通知、Bark / Telegram / Webhook 推送，以及一个通用的浏览器登录助手。
+支持外部中转站（NewAPI / Sub2API 系）与自部署服务，内置消耗账本与耗尽预测、可用天数提醒、异常消耗与分组倍率变更提醒、历史曲线、Bark / Telegram / Webhook 推送，以及一个通用的浏览器登录助手。
 
 ## 功能特性
 
 - **统一余额总览**：外部中转站 + 自部署服务分组卡片，5 分钟自动采集，支持单站/全部手动刷新
 - **消耗账本 + 耗尽预测**：相邻成功样本做差，余额下降计为消耗，充值/赠送单独识别且不计入负消耗；展示今日/本月消耗、区间日均、按近 24h 速度估算的预计可用天数（数据不足或无明显消耗时明确标注，不硬算）
 - **异常消耗告警**：最近 1 小时消耗 ≥ 3× 活跃小时基线（过去 7 天正消耗桶的中位数）且 ≥ 当前余额 5% 时通知；基线覆盖不足 24h 不判断，充值不计入消耗，独立 60 分钟冷却与每站开关
+- **分组倍率监控**：每 30 分钟只读 NewAPI `/api/user/self/groups` 的 `ratio` 与 Sub2API `/api/v1/groups/available` 的 `rate_multiplier`；首次建基线不通知，之后分组倍率涨跌、新增、移除会汇总推送；每站可开关，只 GET 不调用模型
 - **通用外部站适配**：
   - `newapi`：`/api/user/self` 的 `quota`，按 `/api/status` 的 `quota_per_unit` + `quota_display_type`（CNY / USD / CUSTOM / TOKENS）换算
   - `sub2api`：`/api/v1/auth/me` 的 `balance`，支持 `refresh_token` 自动续期
@@ -20,6 +21,7 @@
   - 余额：金额 ≤ 阈值 **或** 预计可用天数 < 阈值；首次提醒、持续触发冷却提醒（默认 60 分钟）、恢复提醒。天数规则需足够历史（默认 ≥2h 且≥3 点）；金额线可作为兜底
   - 采集健康：令牌失效（401/403）立即通知；网络/解析等读取失败连续 2 次后通知；恢复正常通知一次；持续失败按冷却时间再提醒
   - 异常消耗：最近 1h 消耗 ≥ 3× 活跃小时基线 且 ≥ 当前余额 5% 时通知（需 ≥24h 历史；默认 60 分钟冷却）
+  - 倍率变更：每 30 分钟对比分组倍率，首次只建基线；之后涨跌 / 新增 / 移除汇总为一条「倍率变更」通知
   - 失败重试 3 次（指数退避），发送日志（最近 2000 条），每个渠道可测试发送
   - Telegram 支持自动检测 Chat ID（`getMe` + `getUpdates`）
 - **历史曲线与 CSV**：每次采集留快照，卡片「历史」支持 24 小时 / 7 天 / 30 天，展示区间消耗、充值、日均、最低/最高与最近记录，并可导出 CSV（90 天保留）
@@ -99,6 +101,7 @@ sudo systemctl enable --now relay-radar
 | `RELAY_RADAR_SPIKE_BASELINE_DAYS` | `7` | 小时基线统计天数 |
 | `RELAY_RADAR_SPIKE_MIN_BASELINE_HOURS` | `24` | 至少需要多少小时历史才判断异常 |
 | `RELAY_RADAR_SPIKE_COOLDOWN_SECONDS` | `3600` | 同一站异常消耗提醒冷却 |
+| `RELAY_RADAR_RATE_POLL_SECONDS` | `1800` | 分组倍率轮询间隔（秒，最小 60） |
 | `RELAY_RADAR_WB_CONFIG` | `/opt/workbuddy2api-panel/config.json` | WorkBuddy2API 配置文件（读取其中 `api_key`） |
 | `RELAY_RADAR_WB_URL` | `http://127.0.0.1:7863` | WorkBuddy2API 网关地址 |
 | `RELAY_RADAR_QODER_ACCOUNTS` | `/opt/qoder2api-hub/accounts` | Qoder2API 账号 JSON 目录（读取 `credits`） |
@@ -128,6 +131,14 @@ sudo systemctl enable --now relay-radar
 5. 发送记录可在通知中心查看；Webhook payload 包含 `event`、`station`、`balance_display`、`threshold` 等字段
 
 Telegram 配置：先在 Telegram 里给 Bot 发一条 `/start` 消息，面板填 Bot Token 后点「自动检测 Chat ID」，选择会话保存即可。
+
+### 倍率监控
+
+1. 外部站默认开启「分组倍率监控」，可在「站点设置」单独关闭，新增站点时也可选择
+2. 顶部「倍率」查看各站最近分组倍率、解析来源、同步状态与最近变化；支持单站刷新 / 全部刷新
+3. NewAPI 系读取 `/api/user/self/groups`（`ratio`，非数字如 `auto` 也保留展示但不参与数值涨跌）；Sub2API 系读取 `/api/v1/groups/available`（`rate_multiplier`、平台、说明）；`/api/v1/groups/rates` 为空时不使用
+4. 首次成功读取只建基线；与上次成功结果对比，倍率变化、新增、移除写入变更记录并汇总发送一条「倍率变更」通知；仅说明文字变化不通知
+5. 读取失败保留上次成功基线并显示错误，不推送重复告警；仅支持 NewAPI / Sub2API 系外部站，自部署和缺少分组倍率的站自动跳过
 
 ### 通用登录助手 v0.2.1
 
@@ -171,14 +182,13 @@ pwsh scripts/build-helper.ps1      # Windows PowerShell
 - 单用户设计：登录用管理员口令换随机会话 token，会话存 SQLite，14 天有效
 - 站点 Token、通知渠道配置目前**以明文存于 SQLite**（目录 700、数据库 600，接口不回显）；后续版本计划加入主密钥加密
 - 登录助手仅在用户授权后访问目标站点/面板 origin；令牌不保存在扩展存储中
-- 只调用余额/状态等只读接口，不调用模型或签到接口
+- 只调用余额/状态/分组倍率等只读接口，不调用模型或签到接口
 - `/api/health` 与 `/api/login` 未鉴权；其余 `/api/*` 都要求 Bearer 会话（`/api/logout` 除外）
 - 不支持绕过 Cloudflare Turnstile；请用正常登录后的 Cookie / Token
 
 ## 已知限制 / Roadmap
 
 - [ ] 采集失败退避（当前每 5 分钟轮询）
-- [ ] NewAPI / Sub2API 分组倍率监控与异动提醒
 - [ ] Token / 通知凭据主密钥加密与密钥轮换
 - [ ] 多用户与角色权限
 
@@ -190,6 +200,7 @@ pwsh scripts/build-helper.ps1      # Windows PowerShell
 python3 tests/test_health_alerts.py
 python3 tests/test_consumption.py
 python3 tests/test_spike.py
+python3 tests/test_rates.py
 ```
 
 ## License

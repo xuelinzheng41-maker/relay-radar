@@ -67,9 +67,12 @@ SPIKE_MIN_BASELINE_HOURS = min(
     max(6, int(os.environ.get("RELAY_RADAR_SPIKE_MIN_BASELINE_HOURS", "24"))),
 )
 SPIKE_COOLDOWN_SECONDS = max(0, int(os.environ.get("RELAY_RADAR_SPIKE_COOLDOWN_SECONDS", "3600")))
+RATE_POLL_SECONDS = max(60, int(os.environ.get("RELAY_RADAR_RATE_POLL_SECONDS", "1800")))
+RATE_RETENTION_DAYS = 90
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
 REFRESH_LOCK = threading.Lock()
+RATE_LOCK = threading.Lock()
 STOP = threading.Event()
 ALERT_QUEUE: "queue.Queue[dict]" = queue.Queue()
 
@@ -103,6 +106,7 @@ CREATE TABLE IF NOT EXISTS stations (
   low_threshold REAL,
   days_threshold REAL DEFAULT 3,
   spike_enabled INTEGER NOT NULL DEFAULT 1,
+  rate_enabled INTEGER NOT NULL DEFAULT 1,
   enabled INTEGER NOT NULL DEFAULT 1,
   sort INTEGER NOT NULL DEFAULT 0,
   builtin INTEGER NOT NULL DEFAULT 0,
@@ -162,6 +166,28 @@ CREATE TABLE IF NOT EXISTS alert_logs (
   error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_alert_logs_id ON alert_logs(id DESC);
+CREATE TABLE IF NOT EXISTS rate_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  groups_json TEXT,
+  groups_count INTEGER NOT NULL DEFAULT 0,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rate_snapshots_station ON rate_snapshots(station_id, id DESC);
+CREATE TABLE IF NOT EXISTS rate_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  group_name TEXT NOT NULL,
+  change TEXT NOT NULL,
+  old_ratio REAL,
+  new_ratio REAL,
+  old_text TEXT,
+  new_text TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rate_changes_station ON rate_changes(station_id, id DESC);
 """
 
 
@@ -215,6 +241,9 @@ def init_db() -> None:
     if "spike_enabled" not in scols:
         conn.execute("ALTER TABLE stations ADD COLUMN spike_enabled INTEGER NOT NULL DEFAULT 1")
         conn.commit()
+    if "rate_enabled" not in scols:
+        conn.execute("ALTER TABLE stations ADD COLUMN rate_enabled INTEGER NOT NULL DEFAULT 1")
+        conn.commit()
     # v0.2 alert_state had one state per (station, channel) for balance alerts.
     # v0.3 adds independent health/collection states, keyed by scope.
     ast_cols = [r[1] for r in conn.execute("PRAGMA table_info(alert_state)").fetchall()]
@@ -251,6 +280,9 @@ def init_db() -> None:
                 " VALUES(?,?,?,?,?,?,1,?,?)",
                 (adapter, module, name, base_url, unit, sort, now, now),
             )
+    conn.execute(
+        "UPDATE stations SET rate_enabled=0 WHERE adapter NOT IN ('bearlab','tokenfree','newapi','sub2api')"
+    )
     conn.commit()
     conn.close()
     try:
@@ -537,23 +569,30 @@ def _sub2api_refresh(st):
     return at
 
 
-def _sub2api_collect(st):
+def _sub2api_get(st, path: str, timeout: float = 20):
+    """GET a Sub2API endpoint, transparently refreshing an expired access token once."""
     token = _clean_token(st["token"])
     if not token:
         raise AdapterError("尚未绑定 Access Token", "unbound")
     base = normalize_site_url(st["base_url"] or "https://tokenfree.dev", "sub2api")
-    url = base + "/api/v1/auth/me"
+    url = base + path
     try:
-        data = http_json(url, token, use_proxy=True, extra_headers={"Referer": base + "/dashboard"})
+        return http_json(url, token, use_proxy=True, timeout=timeout,
+                         extra_headers={"Referer": base + "/dashboard"})
     except AdapterError as e:
         if e.kind == "auth" and _clean_token(st["refresh_token"]):
             new_tok = _sub2api_refresh(st)
             if new_tok:
-                data = http_json(url, new_tok, use_proxy=True, extra_headers={"Referer": base + "/dashboard"})
+                return http_json(url, new_tok, use_proxy=True, timeout=timeout,
+                                 extra_headers={"Referer": base + "/dashboard"})
             else:
                 raise
         else:
             raise
+
+
+def _sub2api_collect(st):
+    data = _sub2api_get(st, "/api/v1/auth/me")
     payload = _unwrap(data)
     balance = _parse_number(payload.get("balance")) if isinstance(payload, dict) else None
     if balance is None:
@@ -568,8 +607,7 @@ def collect_tokenfree(st):
     points = None
     if token:
         try:
-            pts = http_json(base + "/lotteryd/v1/me/points", token, use_proxy=True, timeout=15,
-                            extra_headers={"Referer": base + "/dashboard"})
+            pts = _sub2api_get(st, "/lotteryd/v1/me/points", timeout=15)
             pts_payload = _unwrap(pts)
             if isinstance(pts_payload, dict):
                 points = _parse_number(pts_payload.get("balance"))
@@ -579,27 +617,13 @@ def collect_tokenfree(st):
     return balance, detail
 
 
-def collect_newapi(st):
-    """Generic NewAPI-style station using a Bearer access token.
-
-    Reads `/api/status` for quota_per_unit + display currency, then
-    `/api/user/self` for `quota`. Unlike Upstream Hub, this mirrors CNY
-    and custom-currency display so amounts match the site.
-    """
-    raw_token = str(st["token"] or "").strip()
-    if not raw_token:
+def _newapi_auth_headers(raw_token) -> tuple[dict, str]:
+    raw = str(raw_token or "").strip()
+    if not raw:
         raise AdapterError("尚未绑定 Access Token", "unbound")
-    base = normalize_site_url(st["base_url"], "newapi")
-    headers = {"Referer": base + "/"}
-    status = http_json(base + "/api/status", None, use_proxy=True, timeout=15, extra_headers=headers)
-    # NewAPI-family stations accept either a Bearer access token, or a browser
-    # session credential JSON: {"cookie":"...", "user_id":"..."} (the format
-    # produced by Relay Radar Login Helper for cookie-authenticated deployments).
-    auth_headers = {"Referer": base + "/"}
-    auth_mode = "bearer"
-    if raw_token.startswith("{"):
+    if raw.startswith("{"):
         try:
-            cred = json.loads(raw_token)
+            cred = json.loads(raw)
         except Exception:
             raise AdapterError("NewAPI Cookie 凭据 JSON 解析失败", "auth")
         if not isinstance(cred, dict) or not str(cred.get("cookie") or "").strip():
@@ -610,13 +634,29 @@ def collect_newapi(st):
             raise AdapterError("NewAPI Cookie 格式无效", "auth")
         if uid in (None, ""):
             raise AdapterError("NewAPI Cookie 凭据缺少 user_id（请用登录助手重新读取）", "auth")
-        auth_headers["Cookie"] = cookie
-        auth_headers["New-Api-User"] = str(uid).strip()
-        auth_mode = "cookie"
-        self_resp = http_json(base + "/api/user/self", None, use_proxy=True, extra_headers=auth_headers)
-    else:
-        token = _clean_token(raw_token)
-        self_resp = http_json(base + "/api/user/self", token, use_proxy=True, extra_headers=auth_headers)
+        return {"Cookie": cookie, "New-Api-User": str(uid).strip()}, "cookie"
+    token = _clean_token(raw)
+    if not token:
+        raise AdapterError("尚未绑定 Access Token", "unbound")
+    return {"Authorization": "Bearer " + token}, "bearer"
+
+
+def collect_newapi(st):
+    """Generic NewAPI-style station using a Bearer access token.
+
+    Reads `/api/status` for quota_per_unit + display currency, then
+    `/api/user/self` for `quota`. Unlike Upstream Hub, this mirrors CNY
+    and custom-currency display so amounts match the site.
+    """
+    base = normalize_site_url(st["base_url"], "newapi")
+    headers = {"Referer": base + "/"}
+    status = http_json(base + "/api/status", None, use_proxy=True, timeout=15, extra_headers=headers)
+    # NewAPI-family stations accept either a Bearer access token, or a browser
+    # session credential JSON: {"cookie":"...", "user_id":"..."} (the format
+    # produced by Relay Radar Login Helper for cookie-authenticated deployments).
+    auth_headers, auth_mode = _newapi_auth_headers(st["token"])
+    self_resp = http_json(base + "/api/user/self", None, use_proxy=True,
+                          extra_headers={**headers, **auth_headers})
     if isinstance(self_resp, dict) and self_resp.get("success") is False:
         raise AdapterError("账户接口返回失败：%s" % str(self_resp.get("message") or "未知错误")[:160], "error")
     payload = _unwrap(self_resp)
@@ -637,6 +677,95 @@ def collect_sub2api(st):
     """Generic Sub2API-style station using a Bearer access_token."""
     balance, detail = _sub2api_collect(st)
     return balance, detail, "$"
+
+
+def _normalize_ratio(raw) -> tuple[float | None, str]:
+    num = _parse_number(raw)
+    if num is not None:
+        return num, format(num, ".8g")
+    if raw is None:
+        return None, "—"
+    txt = str(raw).strip()[:32]
+    return None, txt or "—"
+
+
+def _parse_group_list(items) -> list[dict]:
+    if isinstance(items, dict):
+        items = list(items.values())
+    if not isinstance(items, list):
+        return []
+    groups = []
+    seen = set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        name = it.get("name") or it.get("group_name") or it.get("title")
+        if not name:
+            continue
+        name = str(name).strip()
+        if not name or name in seen:
+            continue
+        raw = it.get("rate_multiplier", it.get("rateMultiplier"))
+        if raw is None and "ratio" in it:
+            raw = it.get("ratio")
+        ratio, text = _normalize_ratio(raw)
+        groups.append({
+            "name": name[:120], "ratio": ratio, "ratio_text": text,
+            "description": str(it.get("description") or it.get("desc") or "")[:240],
+            "platform": str(it.get("platform") or "")[:24],
+        })
+        seen.add(name)
+    groups.sort(key=lambda g: g["name"])
+    return groups
+
+
+def rates_newapi(st) -> tuple[list[dict], dict]:
+    """Read NewAPI-style user group multipliers (`/api/user/self/groups`)."""
+    base = normalize_site_url(st["base_url"], "newapi")
+    auth, mode = _newapi_auth_headers(st["token"])
+    resp = http_json(base + "/api/user/self/groups", None, use_proxy=True, timeout=20,
+                     extra_headers={"Referer": base + "/", **auth})
+    if isinstance(resp, dict) and resp.get("success") is False:
+        raise AdapterError("分组接口返回失败：%s" % str(resp.get("message") or "未知错误")[:160], "error")
+    payload = _unwrap(resp)
+    groups = []
+    if isinstance(payload, dict):
+        for name, v in payload.items():
+            if not isinstance(v, dict):
+                continue
+            raw = v.get("ratio", v.get("rate_multiplier", v.get("rateMultiplier")))
+            ratio, text = _normalize_ratio(raw)
+            groups.append({
+                "name": str(name).strip()[:120], "ratio": ratio, "ratio_text": text,
+                "description": str(v.get("desc") or v.get("description") or "")[:240],
+                "platform": str(v.get("platform") or "")[:24],
+            })
+    elif isinstance(payload, list):
+        groups = _parse_group_list(payload)
+    groups = sorted([g for g in groups if g["name"]], key=lambda g: g["name"])
+    if not groups:
+        raise AdapterError("分组接口已连通，但没有读到分组（顶层字段：%s）" % _top_keys(payload), "parse")
+    if not any(g["ratio"] is not None for g in groups):
+        raise AdapterError("分组接口已连通，但未识别倍率字段（分组 %d 个）" % len(groups), "parse")
+    return groups, {"source": "user_self_groups", "count": len(groups), "auth": mode}
+
+
+def rates_sub2api(st) -> tuple[list[dict], dict]:
+    """Read Sub2API-style available groups and their rate_multiplier."""
+    data = _sub2api_get(st, "/api/v1/groups/available", timeout=20)
+    payload = _unwrap(data)
+    groups = _parse_group_list(payload)
+    if not groups:
+        raise AdapterError("分组接口已连通，但没有读到可用分组（顶层字段：%s）" % _top_keys(payload), "parse")
+    if not any(g["ratio"] is not None for g in groups):
+        raise AdapterError("分组接口已连通，但未识别 rate_multiplier（分组 %d 个）" % len(groups), "parse")
+    return groups, {"source": "groups_available", "count": len(groups)}
+
+
+RATE_COLLECTORS = {
+    "bearlab": rates_newapi, "newapi": rates_newapi,
+    "tokenfree": rates_sub2api, "sub2api": rates_sub2api,
+}
 
 
 def collect_workbuddy(st) -> tuple[float, dict]:
@@ -725,6 +854,7 @@ EVENT_LABELS = {
     "collect_failed": "读取失败",
     "collect_recovered": "读取恢复",
     "consumption_spike": "异常消耗",
+    "rate_changed": "倍率变更",
     "test": "测试",
 }
 
@@ -1194,6 +1324,247 @@ def process_spike_event(ev: dict) -> None:
         conn.close()
 
 
+def _diff_rate_groups(old_groups, new_groups) -> list[dict]:
+    old = {str(g["name"]): g for g in (old_groups or []) if isinstance(g, dict) and g.get("name")}
+    new = {str(g["name"]): g for g in (new_groups or []) if isinstance(g, dict) and g.get("name")}
+    out = []
+    for name in sorted(set(old) | set(new)):
+        o, n = old.get(name), new.get(name)
+        if o is None and n is not None:
+            out.append({"group_name": name, "change": "added", "old_ratio": None,
+                        "new_ratio": n.get("ratio"), "old_text": "—",
+                        "new_text": str(n.get("ratio_text") or "—")})
+        elif n is None and o is not None:
+            out.append({"group_name": name, "change": "removed", "old_ratio": o.get("ratio"),
+                        "new_ratio": None, "old_text": str(o.get("ratio_text") or "—"),
+                        "new_text": "—"})
+        elif o is not None and n is not None:
+            oa, na = o.get("ratio"), n.get("ratio")
+            if oa is not None and na is not None:
+                changed = abs(float(oa) - float(na)) > 1e-9
+            elif oa is None and na is None:
+                changed = str(o.get("ratio_text")) != str(n.get("ratio_text"))
+            else:
+                changed = True
+            if changed:
+                out.append({"group_name": name, "change": "changed", "old_ratio": oa,
+                            "new_ratio": na, "old_text": str(o.get("ratio_text") or "—"),
+                            "new_text": str(n.get("ratio_text") or "—")})
+    return out
+
+
+def _prune_rate_tables(conn, station_id: int, now: int) -> None:
+    cutoff = now - RATE_RETENTION_DAYS * 86400
+    conn.execute("DELETE FROM rate_snapshots WHERE ts < ?", (cutoff,))
+    conn.execute("DELETE FROM rate_changes WHERE ts < ?", (cutoff,))
+    conn.execute(
+        "DELETE FROM rate_snapshots WHERE station_id=? AND id NOT IN ("
+        "SELECT id FROM rate_snapshots WHERE station_id=? ORDER BY id DESC LIMIT 5000)",
+        (station_id, station_id),
+    )
+    conn.execute(
+        "DELETE FROM rate_changes WHERE station_id=? AND id NOT IN ("
+        "SELECT id FROM rate_changes WHERE station_id=? ORDER BY id DESC LIMIT 5000)",
+        (station_id, station_id),
+    )
+
+
+def sync_station_rates(station_id: int, now: int | None = None) -> bool:
+    """Read one station's group rates, store snapshot, diff against last success."""
+    conn = db()
+    st = station_by_id(conn, station_id)
+    conn.close()
+    if st is None or not st["enabled"] or not st["rate_enabled"]:
+        return False
+    fn = RATE_COLLECTORS.get(st["adapter"])
+    if fn is None:
+        return False
+    now = int(now or time.time())
+    try:
+        groups, meta = fn(st)
+    except AdapterError as e:
+        conn = db()
+        conn.execute(
+            "INSERT INTO rate_snapshots(station_id,ts,ok,groups_json,groups_count,error)"
+            " VALUES(?,?,0,NULL,0,?)", (station_id, now, str(e)[:500]),
+        )
+        _prune_rate_tables(conn, station_id, now)
+        conn.commit()
+        conn.close()
+        print("[rates] %s FAILED (%s): %s" % (st["adapter"], e.kind, str(e)[:120]), flush=True)
+        return False
+    except Exception as e:
+        conn = db()
+        conn.execute(
+            "INSERT INTO rate_snapshots(station_id,ts,ok,groups_json,groups_count,error)"
+            " VALUES(?,?,0,NULL,0,?)", (station_id, now, "内部倍率采集错误：%s" % type(e).__name__),
+        )
+        _prune_rate_tables(conn, station_id, now)
+        conn.commit()
+        conn.close()
+        print("[rates] %s unexpected %s" % (st["adapter"], type(e).__name__), flush=True)
+        return False
+    conn = db()
+    try:
+        prev = conn.execute(
+            "SELECT groups_json,ts FROM rate_snapshots WHERE station_id=? AND ok=1 ORDER BY id DESC LIMIT 1",
+            (station_id,),
+        ).fetchone()
+        old_groups = []
+        if prev is not None:
+            try:
+                old_groups = json.loads(prev["groups_json"] or "[]")
+            except Exception:
+                old_groups = []
+        conn.execute(
+            "INSERT INTO rate_snapshots(station_id,ts,ok,groups_json,groups_count,error)"
+            " VALUES(?,?,1,?,?,NULL)",
+            (station_id, now, json.dumps(groups, ensure_ascii=False), len(groups)),
+        )
+        changes = _diff_rate_groups(old_groups, groups) if prev is not None else []
+        for c in changes:
+            conn.execute(
+                "INSERT INTO rate_changes(station_id,ts,group_name,change,old_ratio,new_ratio,old_text,new_text)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (station_id, now, c["group_name"], c["change"], c["old_ratio"], c["new_ratio"],
+                 c["old_text"], c["new_text"]),
+            )
+        _prune_rate_tables(conn, station_id, now)
+        conn.commit()
+    finally:
+        conn.close()
+    print("[rates] %s ok groups=%d baseline=%s changes=%d" % (
+        st["adapter"], len(groups), "yes" if prev is not None else "new", len(changes)), flush=True)
+    if changes:
+        ALERT_QUEUE.put({"type": "rates", "station_id": station_id, "changes": changes, "ts": now})
+    return True
+
+
+def sync_all_rates(now: int | None = None) -> None:
+    conn = db()
+    ids = [r["id"] for r in conn.execute(
+        "SELECT id FROM stations WHERE enabled=1 AND rate_enabled=1"
+        " AND adapter IN ('bearlab','tokenfree','newapi','sub2api') ORDER BY sort,id"
+    ).fetchall()]
+    conn.close()
+    for sid in ids:
+        if STOP.is_set():
+            break
+        sync_station_rates(sid, now=now)
+
+
+def rate_loop() -> None:
+    STOP.wait(5)
+    while not STOP.is_set():
+        if RATE_LOCK.acquire(timeout=1):
+            try:
+                sync_all_rates()
+            finally:
+                RATE_LOCK.release()
+        STOP.wait(RATE_POLL_SECONDS)
+
+
+def process_rate_event(ev: dict) -> None:
+    try:
+        station_id = int(ev["station_id"])
+        changes = list(ev.get("changes") or [])
+        ts = int(ev.get("ts") or time.time())
+    except Exception:
+        return
+    if not changes:
+        return
+    conn = db()
+    try:
+        st = station_by_id(conn, station_id)
+        if st is None or not st["enabled"] or not st["rate_enabled"]:
+            return
+        channels = conn.execute("SELECT * FROM alert_channels WHERE enabled=1 ORDER BY id").fetchall()
+        if not channels:
+            return
+        title = "倍率变更 · " + st["name"]
+        lines = ["%s 的分组倍率有 %d 项变化：" % (st["name"], len(changes))]
+        for c in changes[:20]:
+            name = c["group_name"]
+            if c["change"] == "added":
+                lines.append("＋ %s：新增，倍率 %s" % (name, c.get("new_text") or "—"))
+            elif c["change"] == "removed":
+                lines.append("－ %s：已移除，原倍率 %s" % (name, c.get("old_text") or "—"))
+            else:
+                oa, na = c.get("old_ratio"), c.get("new_ratio")
+                if oa is not None and na is not None:
+                    arrow = "↑" if float(na) > float(oa) else "↓"
+                else:
+                    arrow = "•"
+                lines.append("%s %s：%s → %s" % (
+                    arrow, name, c.get("old_text") or "—", c.get("new_text") or "—"))
+        if len(changes) > 20:
+            lines.append("…还有 %d 项变化，请到面板「倍率」查看。" % (len(changes) - 20))
+        lines.append("时间：%s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)))
+        body = "\n".join(lines)
+        payload = {
+            "event": "rate_changed", "event_label": EVENT_LABELS["rate_changed"],
+            "title": title, "message": body,
+            "station": {"id": st["id"], "name": st["name"], "adapter": st["adapter"]},
+            "changes": changes[:50], "total_changes": len(changes),
+            "timestamp": ts,
+            "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+            "source": "relay-radar",
+        }
+        now = int(time.time())
+        for ch in channels:
+            ok, attempts, err = deliver_alert(ch, title, body, payload)
+            _record_alert_log(ch, "rate_changed", st, title, ok, attempts, err, ts=now)
+            print("[alert] rates %s %s %s attempts=%s%s" % (
+                ch["kind"], ch["name"], "ok" if ok else "FAILED", attempts,
+                (" error=" + (err or "")) if not ok else ""), flush=True)
+    finally:
+        conn.close()
+
+
+def rates_payload() -> dict:
+    conn = db()
+    supported = tuple(RATE_COLLECTORS.keys())
+    rows = conn.execute(
+        "SELECT * FROM stations WHERE adapter IN (%s) ORDER BY sort,id" % ",".join("?" for _ in supported),
+        supported,
+    ).fetchall()
+    stations = []
+    for st in rows:
+        sid = st["id"]
+        last = conn.execute(
+            "SELECT ts,ok,error FROM rate_snapshots WHERE station_id=? ORDER BY id DESC LIMIT 1", (sid,)
+        ).fetchone()
+        last_ok = conn.execute(
+            "SELECT ts,groups_json FROM rate_snapshots WHERE station_id=? AND ok=1 ORDER BY id DESC LIMIT 1",
+            (sid,),
+        ).fetchone()
+        groups = []
+        if last_ok is not None:
+            try:
+                groups = json.loads(last_ok["groups_json"] or "[]")
+            except Exception:
+                groups = []
+        changes = []
+        for r in conn.execute(
+            "SELECT ts,group_name,change,old_ratio,new_ratio,old_text,new_text"
+            " FROM rate_changes WHERE station_id=? ORDER BY id DESC LIMIT 12", (sid,)
+        ):
+            changes.append({"ts": r["ts"], "group_name": r["group_name"], "change": r["change"],
+                            "old_ratio": r["old_ratio"], "new_ratio": r["new_ratio"],
+                            "old_text": r["old_text"], "new_text": r["new_text"]})
+        stations.append({
+            "id": sid, "name": st["name"], "adapter": st["adapter"], "base_url": st["base_url"],
+            "enabled": bool(st["enabled"]), "rate_enabled": bool(st["rate_enabled"]),
+            "latest_ts": last["ts"] if last else None,
+            "latest_ok": bool(last["ok"]) if last else None,
+            "error": last["error"] if (last and not last["ok"]) else None,
+            "last_ok_ts": last_ok["ts"] if last_ok else None,
+            "groups": groups, "changes": changes,
+        })
+    conn.close()
+    return {"server_time": int(time.time()), "poll_seconds": RATE_POLL_SECONDS, "stations": stations}
+
+
 def alert_worker() -> None:
     while not STOP.is_set():
         try:
@@ -1205,6 +1576,8 @@ def alert_worker() -> None:
                 process_health_event(ev)
             elif ev.get("type") == "spike":
                 process_spike_event(ev)
+            elif ev.get("type") == "rates":
+                process_rate_event(ev)
             else:
                 process_alert_event(ev)
         except Exception as e:
@@ -1326,6 +1699,7 @@ def alerts_payload() -> dict:
         "spike_min_balance_fraction": SPIKE_MIN_BALANCE_FRACTION,
         "spike_min_baseline_hours": SPIKE_MIN_BASELINE_HOURS,
         "spike_cooldown_seconds": SPIKE_COOLDOWN_SECONDS,
+        "rate_poll_seconds": RATE_POLL_SECONDS,
     }
 
 
@@ -1720,6 +2094,8 @@ def overview_payload():
             "low_threshold": st["low_threshold"],
             "days_threshold": st["days_threshold"],
             "spike_enabled": bool(st["spike_enabled"]),
+            "rate_enabled": bool(st["rate_enabled"]),
+            "supports_rates": st["adapter"] in RATE_COLLECTORS,
             "enabled": enabled,
             "builtin": bool(st["builtin"]),
             "configured": configured,
@@ -1891,6 +2267,7 @@ def create_station(data: dict) -> int:
         if days_threshold <= 0 or days_threshold > 365:
             raise ValueError("预计可用天数提醒线需在 0–365 天之间")
     spike_enabled = 1 if data.get("spike_enabled", True) else 0
+    rate_enabled = 1 if data.get("rate_enabled", True) else 0
     conn = db()
     try:
         dup = conn.execute("SELECT id FROM stations WHERE lower(name)=lower(?)", (name,)).fetchone()
@@ -1900,9 +2277,10 @@ def create_station(data: dict) -> int:
         now = int(time.time())
         cur = conn.execute(
             "INSERT INTO stations(adapter,module,name,base_url,token,refresh_token,unit,low_threshold,"
-            "days_threshold,spike_enabled,enabled,sort,builtin,created_at,updated_at)"
-            " VALUES(?, 'external', ?, ?, ?, ?, '$', ?, ?, ?, 1, ?, 0, ?, ?)",
-            (adapter, name, base, token, refresh, threshold, days_threshold, spike_enabled, sort, now, now),
+            "days_threshold,spike_enabled,rate_enabled,enabled,sort,builtin,created_at,updated_at)"
+            " VALUES(?, 'external', ?, ?, ?, ?, '$', ?, ?, ?, ?, 1, ?, 0, ?, ?)",
+            (adapter, name, base, token, refresh, threshold, days_threshold, spike_enabled,
+             rate_enabled, sort, now, now),
         )
         conn.commit()
         return int(cur.lastrowid)
@@ -2090,6 +2468,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, alerts_payload())
             return
+        if path == "/api/rates":
+            if not self._require_auth():
+                return
+            self._json(200, rates_payload())
+            return
         m = re.fullmatch(r"/api/stations/(\d+)/history(?:\.csv)?", path)
         if m:
             if not self._require_auth():
@@ -2189,6 +2572,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         # Everything below this line requires an authenticated session.
         if not self._require_auth():
+            return
+        if path == "/api/rates/refresh":
+            data = self._read_json() or {}
+            sid = data.get("id")
+            if not RATE_LOCK.acquire(timeout=1):
+                self._error(409, "倍率刷新正在进行，请稍后再试")
+                return
+            try:
+                if sid is None:
+                    sync_all_rates()
+                else:
+                    try:
+                        sid = int(sid)
+                    except (TypeError, ValueError):
+                        self._error(400, "id 无效")
+                        return
+                    conn = db()
+                    exists = station_by_id(conn, sid) is not None
+                    conn.close()
+                    if not exists:
+                        self._error(404, "站点不存在")
+                        return
+                    sync_station_rates(sid)
+            finally:
+                RATE_LOCK.release()
+            self._json(200, rates_payload())
             return
         if path == "/api/alerts/telegram/discover":
             data = self._read_json()
@@ -2333,6 +2742,7 @@ class Handler(BaseHTTPRequestHandler):
             new_low = st["low_threshold"]
             new_days = st["days_threshold"]
             new_spike = bool(st["spike_enabled"])
+            new_rate = bool(st["rate_enabled"])
             if "name" in data:
                 name = str(data.get("name") or "").strip()
                 if not name or len(name) > 40:
@@ -2392,6 +2802,9 @@ class Handler(BaseHTTPRequestHandler):
             if "spike_enabled" in data:
                 new_spike = bool(data.get("spike_enabled"))
                 sets.append("spike_enabled=?"); vals.append(1 if new_spike else 0)
+            if "rate_enabled" in data:
+                new_rate = bool(data.get("rate_enabled"))
+                sets.append("rate_enabled=?"); vals.append(1 if new_rate else 0)
             if st["adapter"] in EXTERNAL_ADAPTERS:
                 if "token" in data and str(data.get("token") or "").strip():
                     sets.append("token=?"); vals.append(_clean_token(str(data["token"])))
@@ -2456,6 +2869,7 @@ def main():
     os.umask(0o077)
     init_db()
     threading.Thread(target=auto_loop, name="auto-collector", daemon=True).start()
+    threading.Thread(target=rate_loop, name="rate-monitor", daemon=True).start()
     threading.Thread(target=alert_worker, name="alert-worker", daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True

@@ -257,6 +257,46 @@ a { color: inherit; }
 .hist-table .err-text { color: var(--red); font-size: 11px; max-width: 260px; overflow-wrap: anywhere; }
 .hist-table .ok { color: var(--green); }
 
+/* ---------- rate monitor ---------- */
+.rate-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.rate-toolbar .note { margin: 0; flex: 1 1 330px; }
+.rate-row { padding: 15px 0 17px; border-bottom: 1px solid var(--line); }
+.rate-row:last-child { border-bottom: 0; }
+.rate-row .sr-head { margin-bottom: 7px; }
+.rate-meta { color: var(--faint); font-size: 11.5px; line-height: 1.65; }
+.rate-error { color: #ff9aaa; font-size: 11.5px; margin-top: 5px; overflow-wrap: anywhere; }
+.rate-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.rate-groups { margin-top: 9px; border: 1px solid var(--line); border-radius: 12px; background: rgba(5,10,19,.24); }
+.rate-groups summary { cursor: pointer; list-style: none; padding: 9px 11px; color: var(--muted); font-size: 11.5px; font-weight: 600;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.rate-groups summary::-webkit-details-marker { display: none; }
+.rate-groups summary::after { content: "展开 ▾"; color: var(--faint); font-weight: 400; }
+.rate-groups[open] summary::after { content: "收起 ▴"; }
+.rate-groups[open] summary { border-bottom: 1px solid var(--line); }
+.rate-table-wrap { max-height: 250px; overflow: auto; padding: 0 10px 5px; }
+.rate-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.rate-table th { position: sticky; top: 0; background: #0b1524; text-align: left; color: var(--faint); font-weight: 500;
+  padding: 8px 7px 7px; border-bottom: 1px solid var(--line); z-index: 1; }
+.rate-table td { padding: 7px; border-bottom: 1px solid rgba(148,170,205,.065); color: var(--muted); vertical-align: top; line-height: 1.5; }
+.rate-table tr:last-child td { border-bottom: 0; }
+.rate-table td:first-child { color: var(--text); overflow-wrap: anywhere; }
+.rate-table td.rate-num { white-space: nowrap; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+.rate-table td.rate-auto { color: var(--faint); font-weight: 500; }
+.rate-table td.rate-desc { color: var(--faint); max-width: 220px; overflow-wrap: anywhere; }
+.rate-changes { margin-top: 10px; }
+.rate-changes-title { color: var(--faint); font-size: 11px; margin: 0 0 5px; }
+.rate-change { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; padding: 3px 0; font-size: 11.5px; color: var(--muted); line-height: 1.55; }
+.rate-change b { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.rate-change time { margin-left: auto; color: var(--faint); white-space: nowrap; font-size: 10.5px; }
+.rate-change code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.rate-tag { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; min-width: 52px; }
+.rate-tag.up { color: #ff9aaa; }
+.rate-tag.down { color: #54e0b0; }
+.rate-tag.added { color: #7cc4ff; }
+.rate-tag.removed { color: #ffb454; }
+.rate-tag.neutral { color: var(--muted); }
+.rate-empty { color: var(--faint); font-size: 11.5px; padding: 7px 0; }
+
 /* ---------- toast ---------- */
 .toast { position: fixed; left: 50%; bottom: 28px; z-index: 99; transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
   max-width: min(90vw, 520px); padding: 10px 15px; border-radius: 12px; background: #17273d; border: 1px solid var(--line-2);
@@ -312,6 +352,7 @@ a { color: inherit; }
     <div class="brand"><div class="brand-mark">R</div><div class="brand-name">Relay Radar<small>中转站余额雷达</small></div></div>
     <div class="top-actions">
       <span id="sync-label" class="sync"></span>
+      <button id="rates-btn" class="btn ghost" type="button">倍率</button>
       <button id="alerts-btn" class="btn ghost" type="button">通知</button>
       <button id="add-station-btn" class="btn ghost" type="button">＋ 新增站点</button>
       <button id="refresh-btn" class="btn primary" type="button"><span class="refresh-icon">↻</span> 刷新全部</button>
@@ -375,6 +416,7 @@ a { color: inherit; }
   let toastTimer = 0;
   let busy = false;
   let alertsData = null;
+  let ratesData = null;
   let historySeq = 0;
   let alertEditing = null;
   let alertAdding = false;
@@ -407,6 +449,7 @@ a { color: inherit; }
     low_enter: "首次余额提醒", low_remind: "持续余额提醒", recovered: "余额恢复", test: "测试",
     auth_failed: "令牌失效", collect_failed: "读取失败", collect_recovered: "读取恢复",
     consumption_spike: "异常消耗",
+    rate_changed: "倍率变更",
   };
   const histRangeLabel = { "24h": "24 小时", "7d": "7 天", "30d": "30 天" };
 
@@ -682,6 +725,7 @@ a { color: inherit; }
       form += `<div class="inline-actions" style="margin-top:6px;margin-bottom:2px"><span style="display:flex;gap:14px;flex-wrap:wrap">
         <label class="check"><input type="checkbox" id="enabled-${s.id}" ${s.enabled ? "checked" : ""}> 启用监控与通知</label>
         <label class="check"><input type="checkbox" id="spike-${s.id}" ${s.spike_enabled ? "checked" : ""}> 异常消耗提醒</label>
+        ${s.supports_rates ? `<label class="check"><input type="checkbox" id="rate-${s.id}" ${s.rate_enabled ? "checked" : ""}> 分组倍率监控</label>` : ""}
       </span></div>`;
       if (s.module === "external") {
         form += `<div class="inline-actions"><span class="note" style="margin:0">只保存在服务器后端，不会再显示。</span>
@@ -718,6 +762,8 @@ a { color: inherit; }
     const spikeEl = $(`#spike-${id}`, row);
     const spike_enabled = spikeEl ? spikeEl.checked : true;
     const body = { low_threshold: thrRaw === "" ? null : Number(thrRaw), days_threshold: daysRaw === "" ? null : Number(daysRaw), unit, enabled, spike_enabled };
+    const rateEl = $(`#rate-${id}`, row);
+    if (rateEl) body.rate_enabled = rateEl.checked;
     if (st.module === "external") {
       const tok = $(`#tok-${id}`, row);
       if (tok && tok.value.trim()) body.token = tok.value.trim();
@@ -857,6 +903,121 @@ a { color: inherit; }
     } catch (e) { showToast(e.message || "导出失败", true); }
   }
 
+  // ---------- rate monitor ----------
+  function rateStatusOf(s) {
+    if (!s.rate_enabled) return ["已停用", "paused"];
+    if (!s.enabled) return ["站点暂停", "paused"];
+    if (s.latest_ts == null) return ["等待首次同步", "pending"];
+    if (s.latest_ok === false) return ["同步失败", "error"];
+    return ["已同步", "ok"];
+  }
+  function rateChangeHtml(c) {
+    const oldT = c.old_text || "—", newT = c.new_text || "—";
+    let tag, detail;
+    if (c.change === "added") {
+      tag = `<span class="rate-tag added">＋ 新增</span>`;
+      detail = `<b>${esc(c.group_name)}</b> <code>倍率 ${esc(newT)}</code>`;
+    } else if (c.change === "removed") {
+      tag = `<span class="rate-tag removed">－ 移除</span>`;
+      detail = `<b>${esc(c.group_name)}</b> <code>原倍率 ${esc(oldT)}</code>`;
+    } else {
+      let cls = "neutral", arrow = "•", word = "变更";
+      if (c.old_ratio != null && c.new_ratio != null) {
+        const up = Number(c.new_ratio) > Number(c.old_ratio);
+        cls = up ? "up" : "down"; arrow = up ? "↑" : "↓"; word = up ? "涨价" : "降价";
+      }
+      tag = `<span class="rate-tag ${cls}">${arrow} ${word}</span>`;
+      detail = `<b>${esc(c.group_name)}</b> <code>${esc(oldT)} → ${esc(newT)}</code>`;
+    }
+    return `<div class="rate-change">${tag}${detail}<time>${esc(clock(c.ts))}</time></div>`;
+  }
+  function renderRatesModal() {
+    if (!ratesData) return;
+    const stations = ratesData.stations || [];
+    const autoMin = Math.max(1, Math.round((ratesData.poll_seconds || 1800) / 60));
+    let html = `<div class="rate-toolbar">
+      <p class="note">每 ${autoMin} 分钟自动只读各站分组接口；首次采集只建立基线、不通知，之后分组新增 / 移除 / 倍率变化会汇总推送到通知渠道。全程 GET，不调用模型、不消耗额度。</p>
+      <button class="btn ghost" type="button" data-rates-refresh>刷新全部倍率</button>
+    </div>`;
+    if (!stations.length) {
+      html += `<p class="empty-note">还没有支持倍率读取的外部站。NewAPI 系读取分组 ratio，Sub2API 系读取 rate_multiplier。</p>`;
+    } else {
+      html += stations.map((s, idx) => {
+        const sm = rateStatusOf(s), groups = s.groups || [], changes = s.changes || [];
+        const bits = [];
+        if (s.latest_ts != null) bits.push("最近尝试 " + clock(s.latest_ts));
+        if (s.last_ok_ts != null) bits.push("最近成功 " + clock(s.last_ok_ts));
+        bits.push(groups.length + " 个分组");
+        const protocol = s.adapter === "newapi" ? "NewAPI · /api/user/self/groups"
+          : s.adapter === "bearlab" ? "BearLab · NewAPI 分组"
+          : s.adapter === "tokenfree" ? "TokenFree · Sub2API 分组"
+          : "Sub2API · /api/v1/groups/available";
+        let groupHtml = "";
+        if (groups.length) {
+          const rows = groups.map(g => {
+            const numeric = g.ratio != null;
+            return `<tr><td>${esc(g.name)}</td><td class="rate-num${numeric ? "" : " rate-auto"}">${esc(g.ratio_text || "—")}</td>
+              <td>${esc(g.platform || "—")}</td><td class="rate-desc">${esc(g.description || "")}</td></tr>`;
+          }).join("");
+          const open = idx === 0 && groups.length <= 25 ? " open" : "";
+          groupHtml = `<details class="rate-groups"${open}><summary><span>查看分组倍率 · ${groups.length} 个</span></summary>
+            <div class="rate-table-wrap"><table class="rate-table"><thead><tr><th>分组</th><th>倍率</th><th>平台</th><th>说明</th></tr></thead>
+            <tbody>${rows}</tbody></table></div></details>`;
+        } else {
+          groupHtml = `<p class="note" style="margin:8px 0 0">${s.latest_ok === false ? "首次读取失败，等待下次同步或手动刷新。" : "尚未建立分组基线，等待首次同步。"}</p>`;
+        }
+        const err = s.latest_ok === false && s.error
+          ? `<div class="rate-error">最近同步失败：${esc(s.error)}${groups.length ? "（下方仍显示上次成功基线）" : ""}</div>` : "";
+        const changesHtml = changes.length ? changes.map(rateChangeHtml).join("")
+          : `<div class="rate-empty">${s.last_ok_ts ? "暂无变化记录。" : "首次成功同步只建立基线，不会通知。"}</div>`;
+        const refreshBtn = s.rate_enabled
+          ? `<button class="mini-btn accent" type="button" data-rate-refresh="${s.id}">↻ 刷新该站</button>` : "";
+        const disabledNote = !s.rate_enabled
+          ? `<p class="note" style="margin:7px 0 0">自动倍率监控已关闭，可在「站点设置」重新开启。</p>` : "";
+        return `<div class="rate-row" data-rate-station="${s.id}" style="--accent:#7cc4ff">
+          <div class="sr-head"><div class="sr-name"><span class="adot"></span>${esc(s.name)}<small>${esc(protocol)}</small></div>
+            <span class="pill ${sm[1]}">${esc(sm[0])}</span></div>
+          <div class="rate-meta">${esc(bits.join(" · "))} ${refreshBtn}</div>${disabledNote}${err}${groupHtml}
+          <div class="rate-changes"><p class="rate-changes-title">最近变化（最多展示 12 条）</p>${changesHtml}</div>
+        </div>`;
+      }).join("");
+    }
+    openModal("倍率监控", "只读读取各站分组倍率并对比变化；Sub2API 读 rate_multiplier，NewAPI 读 ratio。", html,
+      `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
+  }
+  async function reloadRates(silent = false) {
+    try {
+      ratesData = await api("/api/rates");
+      renderRatesModal();
+    } catch (e) {
+      if (silent) {
+        openModal("倍率监控", "", `<p class="rate-error">读取失败：${esc(e.message || "未知错误")}</p>`,
+          `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
+      } else showToast(e.message || "读取倍率失败", true);
+    }
+  }
+  async function openRates() {
+    ratesData = null;
+    openModal("倍率监控", "正在读取各站分组倍率…",
+      `<div class="rate-empty">加载中…</div>`, `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
+    await reloadRates(true);
+  }
+  async function refreshRates(id) {
+    const sel = id == null ? "[data-rates-refresh]" : `[data-rate-refresh="${id}"]`;
+    const btn = $(sel);
+    const orig = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "刷新中…"; }
+    try {
+      ratesData = await api("/api/rates/refresh", { method: "POST", body: id == null ? {} : { id } });
+      renderRatesModal();
+      const st = id == null ? null : (ratesData.stations || []).find(x => x.id === id);
+      showToast(id == null ? "已刷新全部外部站倍率" : (st ? st.name + " 倍率已刷新" : "已刷新倍率"));
+    } catch (e) {
+      showToast(e.message || "刷新倍率失败", true);
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
   // ---------- add station ----------
   function readAddStationForm() {
     return {
@@ -868,6 +1029,7 @@ a { color: inherit; }
       low_threshold: ($("#add-threshold")?.value || "").trim(),
       days_threshold: ($("#add-days")?.value || "").trim(),
       spike_enabled: !!$("#add-spike")?.checked,
+      rate_enabled: !!$("#add-rate")?.checked,
     };
   }
   function syncAddAdapterFields() {
@@ -896,6 +1058,7 @@ a { color: inherit; }
         <div class="form-item"><label for="add-days">预计可用天数线（可选）</label>
           <input class="input" id="add-days" type="number" step="0.5" min="0" max="365" value="3" placeholder="清空关闭"></div>
         <div class="form-item full"><label class="check"><input type="checkbox" id="add-spike" checked> 启用异常消耗提醒（近 1 小时消耗远高于平时时通知）</label></div>
+        <div class="form-item full"><label class="check"><input type="checkbox" id="add-rate" checked> 启用分组倍率监控（Sub2API / NewAPI 系，只读分组倍率、变化时通知）</label></div>
         <div class="form-item full"><label>显示单位</label>
           <div class="note" style="margin:8px 0 0">NewAPI 自动按站点配置显示 ¥ / $ / 其它；Sub2API 按 $ 显示。</div></div>
       </div>
@@ -945,7 +1108,8 @@ a { color: inherit; }
       }
     }
     const body = { name: f.name, adapter: f.adapter, base_url: f.base_url, token: f.token,
-                   low_threshold: threshold, days_threshold: daysThreshold, spike_enabled: f.spike_enabled };
+                   low_threshold: threshold, days_threshold: daysThreshold, spike_enabled: f.spike_enabled,
+                   rate_enabled: f.rate_enabled };
     if (f.adapter === "sub2api" && f.refresh_token) body.refresh_token = f.refresh_token;
     const btn = $("[data-add-save]");
     btn.disabled = true; btn.textContent = "保存中…";
@@ -1018,16 +1182,18 @@ a { color: inherit; }
     const spikePct = Math.round((alertsData.spike_min_balance_fraction || 0.05) * 100);
     const spikeMinH = alertsData.spike_min_baseline_hours || 24;
     const spikeCoolMin = Math.max(1, Math.round((alertsData.spike_cooldown_seconds || 3600) / 60));
+    const ratePollMin = Math.max(1, Math.round((alertsData.rate_poll_seconds || 1800) / 60));
     let html = `<div class="alert-rule">
       <span class="rule-chip">余额规则：金额 ≤ 线 或 预计可用 &lt; 天数线</span>
       <span class="rule-chip">持续触发：每 ${cooldownMin} 分钟冷却</span>
       <span class="rule-chip">令牌失效：立即通知</span>
       <span class="rule-chip">读取失败：连续 ${alertsData.health_fail_threshold || 2} 次后通知</span>
       <span class="rule-chip">异常消耗：近 1h ≥ ${spikeMult}× 活跃小时基线 且 ≥ 余额 ${spikePct}%（基线需 ${spikeMinH}h 数据，冷却 ${spikeCoolMin} 分钟）</span>
+      <span class="rule-chip">倍率变更：首次只建基线，之后每 ${ratePollMin} 分钟同步，变化即汇总通知</span>
       <span class="rule-chip">恢复正常：通知一次</span>
       <span class="rule-chip">失败重试：${alertsData.max_attempts || 3} 次（退避）</span>
     </div>
-    <p class="note">金额线/可用天数线在「站点设置」或「新增站点」里设置；可用天数按近 24h 消耗速度估算，数据不足或无明显消耗不会按天数触发，金额线作为兜底。余额、读取失败和令牌失效的状态互相独立，均在采集完成后异步发送，密钥只保存在后端。</p>`;
+    <p class="note">金额线/可用天数线在「站点设置」或「新增站点」里设置；可用天数按近 24h 消耗速度估算，数据不足或无明显消耗不会按天数触发，金额线作为兜底。余额、读取失败、令牌失效、异常消耗与倍率变更的状态互相独立，异步发送，密钥只保存在后端。倍率读取均为只读 GET 接口，不调用模型、不消耗额度。</p>`;
     if (showForm) {
       const isEdit = !!editing;
       const kind = isEdit ? editing.kind : "bark";
@@ -1233,6 +1399,7 @@ a { color: inherit; }
   $("#refresh-btn").addEventListener("click", () => doRefresh(null));
   $("#settings-btn").addEventListener("click", () => openSettings());
   $("#add-station-btn").addEventListener("click", () => openAddStation());
+  $("#rates-btn").addEventListener("click", () => openRates());
   $("#alerts-btn").addEventListener("click", () => openAlerts());
   for (const id of ["external-grid", "self-grid"]) {
     $("#" + id).addEventListener("click", (e) => {
@@ -1263,6 +1430,9 @@ a { color: inherit; }
     const delBtn = e.target.closest("[data-alert-del]");
     if (delBtn) { deleteAlertChannel(Number(delBtn.dataset.alertDel)); return; }
     if (e.target.closest("[data-tg-discover]")) { discoverTelegramChat(); return; }
+    if (e.target.closest("[data-rates-refresh]")) { refreshRates(null); return; }
+    const rateRefresh = e.target.closest("[data-rate-refresh]");
+    if (rateRefresh) { refreshRates(Number(rateRefresh.dataset.rateRefresh)); return; }
     const tgChat = e.target.closest("[data-tg-chat]");
     if (tgChat) {
       const inp = $("#alert-telegram-chat");
