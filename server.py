@@ -53,6 +53,10 @@ FORECAST_ALERT_MIN_SPAN_SECONDS = max(
     FORECAST_MIN_SPAN_SECONDS,
     int(os.environ.get("RELAY_RADAR_FORECAST_ALERT_MIN_SECONDS", "7200")),
 )
+FORECAST_TOPUP_OBSERVE_SECONDS = max(
+    FORECAST_ALERT_MIN_SPAN_SECONDS,
+    int(os.environ.get("RELAY_RADAR_FORECAST_TOPUP_OBSERVE_SECONDS", "7200")),
+)
 SAMPLE_RETENTION_DAYS = max(7, int(os.environ.get("RELAY_RADAR_SAMPLE_RETENTION_DAYS", "90")))
 SAMPLE_MAX_PER_STATION = max(5000, int(os.environ.get("RELAY_RADAR_SAMPLE_MAX_PER_STATION", "60000")))
 DEFAULT_DAYS_THRESHOLD = 3.0
@@ -1218,6 +1222,11 @@ def build_balance_alert(event: str, station, balance: float, ts: int,
         lines = ["%s 的余额提醒已恢复。" % name, "当前余额：%s" % disp]
         if days is not None:
             lines.append("预计可用：%.1f 天（按近 %d 小时消耗速度）" % (days, forecast.get("window_hours", 24)))
+        elif forecast.get("reason") == "post_topup_observing":
+            oh = float(forecast.get("observed_hours") or 0)
+            obs_txt = ("%.1f 小时" % oh) if oh >= 1 else ("%d 分钟" % max(1, round(oh * 60)))
+            lines.append("充值后已重新开始观察消耗：已观察 %s，满 %d 分钟后再估算可用天数" % (
+                obs_txt, max(1, round(float(forecast.get("observe_required_seconds") or 7200) / 60))))
         elif forecast.get("reason") == "no_recent_consumption":
             lines.append("近 24 小时无明显消耗")
         else:
@@ -1234,6 +1243,11 @@ def build_balance_alert(event: str, station, balance: float, ts: int,
         lines = ["%s 触发余额提醒：" % name] + parts
         if days is not None:
             lines.append("预计可用：%.1f 天（按近 %d 小时消耗速度）" % (days, forecast.get("window_hours", 24)))
+        elif forecast.get("reason") == "post_topup_observing":
+            oh = float(forecast.get("observed_hours") or 0)
+            obs_txt = ("%.1f 小时" % oh) if oh >= 1 else ("%d 分钟" % max(1, round(oh * 60)))
+            lines.append("充值后已重新开始观察消耗：已观察 %s，满 %d 分钟后再估算" % (
+                obs_txt, max(1, round(float(forecast.get("observe_required_seconds") or 7200) / 60))))
         lines.append("时间：%s" % when)
         body = "\n".join(lines)
     return title, body
@@ -2289,8 +2303,61 @@ def _flow_summary(flow: dict, start: int) -> dict:
     }
 
 
+def _last_topup(conn, station_id: int, window_start: int, now: int):
+    """Latest material balance increase inside the forecast window (recharge/top-up).
+
+    Small rounding/currency jitter is ignored: an increase must exceed both
+    0.01 units and 0.5% of the previous balance. A top-up resets the burn-rate
+    baseline; pre-top-up spending must not keep the station "critical".
+    """
+    rows = conn.execute(
+        "SELECT id,ts,balance FROM samples WHERE station_id=? AND ok=1 AND balance IS NOT NULL"
+        " AND ts>=? AND ts<=? ORDER BY ts,id",
+        (station_id, window_start - 3600, now),
+    ).fetchall()
+    last = None
+    for prev, cur in zip(rows, rows[1:]):
+        pb, cb = float(prev["balance"]), float(cur["balance"])
+        if cb - pb > max(0.01, abs(pb) * 0.005) and int(cur["ts"]) >= window_start:
+            last = {"id": int(cur["id"]), "ts": int(cur["ts"]), "balance": cb}
+    return last
+
+
+def _post_topup_flow(conn, station_id: int, topup: dict, now: int) -> dict:
+    """Consumption only after the top-up sample, which becomes the new baseline."""
+    rows = conn.execute(
+        "SELECT ts,balance FROM samples WHERE station_id=? AND ok=1 AND balance IS NOT NULL"
+        " AND id>? AND ts<=? ORDER BY ts,id", (station_id, topup["id"], now)
+    ).fetchall()
+    prev = float(topup["balance"])
+    spend = 0.0
+    increase = 0.0
+    for r in rows:
+        b = float(r["balance"])
+        if b < prev - 1e-12:
+            spend += prev - b
+        elif b > prev + 1e-12:
+            increase += b - prev
+        prev = b
+    last_ts = int(rows[-1]["ts"]) if rows else topup["ts"]
+    return {
+        "spend": spend, "increase": increase, "observed_seconds": max(0, last_ts - topup["ts"]),
+        "points": 1 + len(rows), "samples": len(rows),
+        "first_ts": int(rows[0]["ts"]) if rows else None, "last_ts": last_ts, "baseline_used": True,
+    }
+
+
 def compute_forecast(conn, st, balance, now: int) -> dict:
-    flow = _window_flow(conn, st["id"], now - FORECAST_WINDOW_SECONDS, now)
+    window_start = now - FORECAST_WINDOW_SECONDS
+    topup = _last_topup(conn, st["id"], window_start, now)
+    if topup is not None:
+        flow = _post_topup_flow(conn, st["id"], topup, now)
+        basis = "post_topup"
+        min_span = FORECAST_TOPUP_OBSERVE_SECONDS
+    else:
+        flow = _window_flow(conn, st["id"], window_start, now)
+        basis = "24h"
+        min_span = FORECAST_MIN_SPAN_SECONDS
     obs = flow["observed_seconds"]
     points = flow["points"]
     spend = flow["spend"]
@@ -2301,8 +2368,12 @@ def compute_forecast(conn, st, balance, now: int) -> dict:
         "reason": "insufficient_data", "confidence": "none", "eligible_for_alert": False,
         "days_threshold": st["days_threshold"], "low_by_days": False,
         "alert_min_hours": FORECAST_ALERT_MIN_SPAN_SECONDS / 3600.0,
+        "flow_basis": basis, "topup_ts": topup["ts"] if topup is not None else None,
+        "observe_required_seconds": min_span,
     }
-    if points < 3 or obs < FORECAST_MIN_SPAN_SECONDS:
+    if points < 3 or obs < min_span:
+        if topup is not None:
+            out["reason"] = "post_topup_observing"
         return out
     if spend <= 1e-12:
         out.update({"hourly_burn": 0.0, "daily_burn": 0.0, "reason": "no_recent_consumption",

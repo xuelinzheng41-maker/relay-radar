@@ -106,7 +106,7 @@ def overview_cases():
     # 1. critical forecast <1 day (unit ¥, no amount floor)
     crit = add_station(conn, "CriticalDays", unit="¥", low=None, days=3.0, adapter="newapi")
     start = now - 86400
-    for ts, bal in [(start - 300, 72), (now - 23 * 3600, 62), (now - 22 * 3600, 82),
+    for ts, bal in [(start - 300, 98), (now - 23 * 3600, 90), (now - 22 * 3600, 84),
                     (now - 21 * 3600, 80)]:
         add_sample(conn, crit, ts, float(bal))
     # 2. Dragon-like: low unprotected, recovered read, 1 failure in last 24h

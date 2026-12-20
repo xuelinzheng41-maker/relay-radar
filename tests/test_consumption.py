@@ -85,21 +85,25 @@ def main():
     sid = add_station("DaysOnly", low=None, days=3.0)
     start = now - 86400
     add_sample(sid, start - 300, 100.0)
-    add_sample(sid, now - 23 * 3600, 90.0)      # -10 consumption
-    add_sample(sid, now - 22 * 3600, 110.0)     # +20 top-up, ignored as consumption
-    add_sample(sid, now - 21 * 3600, 108.0)     # -2 consumption
+    add_sample(sid, now - 23 * 3600, 90.0)      # -10 consumption before top-up
+    add_sample(sid, now - 4 * 3600 - 1800, 110.0)  # +20 top-up; resets burn baseline
+    add_sample(sid, now - 3 * 3600, 106.0)      # -4 consumption after top-up
+    add_sample(sid, now - 3600, 104.0)          # -2 consumption after top-up
+    add_sample(sid, now - 1800, 104.0)          # flat later sample, exact 4h observed after top-up
     c = server.db()
     flow = server._window_flow(c, sid, start, now)
-    assert abs(flow["spend"] - 12.0) < 1e-9, flow
+    assert abs(flow["spend"] - 16.0) < 1e-9, flow
     assert abs(flow["increase"] - 20.0) < 1e-9, flow
-    assert flow["baseline_used"] and flow["points"] == 4, flow
-    fc = server.compute_forecast(c, server.station_by_id(c, sid), 108.0, now)
+    assert flow["baseline_used"] and flow["points"] == 6, flow
+    fc = server.compute_forecast(c, server.station_by_id(c, sid), 104.0, now)
     c.close()
     assert fc["reason"] == "ok" and fc["eligible_for_alert"] and fc["low_by_days"], fc
-    expected_days = 108.0 / (flow["spend"] / (flow["observed_seconds"] / 3600.0)) / 24.0
+    assert fc["flow_basis"] == "post_topup" and fc["topup_ts"] == now - 4 * 3600 - 1800, fc
+    assert abs(fc["spend"] - 6.0) < 1e-9 and fc["increase"] == 0.0, fc
+    expected_days = 104.0 / (6.0 / fc["observed_hours"]) / 24.0
     assert abs(fc["days_remaining"] - expected_days) < 0.01, (fc, expected_days)
-    assert fc["observed_hours"] < 4 and fc["confidence"] == "low", fc
-    assert fc["daily_burn"] > 0 and fc["increase"] == 20.0
+    assert abs(fc["observed_hours"] - 4.0) < 0.01 and fc["confidence"] == "low", fc
+    assert fc["daily_burn"] > 0
     print("PASS ledger excludes top-ups; forecast days = %.2f, low_by_days" % fc["days_remaining"])
 
     # --- zero recent spend / insufficient history ---
@@ -129,7 +133,7 @@ def main():
     print("PASS overview marks forecast low-by-days; consumption included")
 
     # --- low alert by days only, then recovery after top-up ---
-    server.process_alert_event({"type": "balance", "station_id": sid, "balance": 108.0, "ts": now})
+    server.process_alert_event({"type": "balance", "station_id": sid, "balance": 104.0, "ts": now})
     assert len(HOOK_EVENTS) == 1, HOOK_EVENTS
     ev = HOOK_EVENTS[-1]
     assert ev["event"] == "low_enter" and ev["station"]["days_remaining"] < 3, ev
@@ -146,7 +150,7 @@ def main():
     assert len(HOOK_EVENTS) == 2, HOOK_EVENTS
     ev = HOOK_EVENTS[-1]
     assert ev["event"] == "recovered" and ev["triggers"] == [], ev
-    assert "余额已恢复 · DaysOnly" == ev["title"] and "预计可用" in ev["message"], ev
+    assert "余额已恢复 · DaysOnly" == ev["title"] and "充值后已重新开始观察" in ev["message"], ev
     print("PASS day-threshold alert + top-up recovery")
 
     # --- amount rule still works as fallback with insufficient forecast ---

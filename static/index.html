@@ -678,7 +678,14 @@ a { color: inherit; }
       const disp = d < 1 ? "约 " + Math.max(1, Math.round(d * 24)) + " 小时" : "约 " + (Math.round(d * 10) / 10).toFixed(1) + " 天";
       chips.push(`<span class="usage-chip ${low ? "warn" : ""}">预计可用 <b>${esc(disp)}</b></span>`);
       const conf = f.confidence === "low" ? "早期试算" : (f.confidence === "medium" ? "中等置信" : "较高置信");
-      note = `按近 ${esc(f.window_hours || 24)}h 消耗速度估算 · 已观察 ${observedText(f.observed_hours)} · ${conf}`;
+      note = f.flow_basis === "post_topup"
+        ? `按充值后 ${observedText(f.observed_hours)} 的实际消耗速度估算 · ${conf}`
+        : `按近 ${esc(f.window_hours || 24)}h 消耗速度估算 · 已观察 ${observedText(f.observed_hours)} · ${conf}`;
+    } else if (f.reason === "post_topup_observing") {
+      const mins = Math.max(1, Math.round(Number(f.observe_required_seconds || 7200) / 60));
+      const waitTxt = mins >= 60 ? (Math.round(mins / 6) / 10) + " 小时" : mins + " 分钟";
+      chips.push(`<span class="usage-chip">充值后重新观察中</span>`);
+      note = `已观察 ${observedText(f.observed_hours)} · 满 ${waitTxt}后再估算可用天数（不沿用充值前消耗速度）`;
     } else if (f.reason === "no_recent_consumption") {
       chips.push(`<span class="usage-chip">近 24h 无明显消耗</span>`);
     } else if (f.reason === "insufficient_data" && s.samples > 0) {
