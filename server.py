@@ -59,6 +59,14 @@ DEFAULT_DAYS_THRESHOLD = 3.0
 RANGE_SECONDS = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 RANGE_LABELS = {"24h": "24 小时", "7d": "7 天", "30d": "30 天"}
 MAX_CHART_POINTS = 360
+SPIKE_MULTIPLIER = max(1.01, float(os.environ.get("RELAY_RADAR_SPIKE_MULTIPLIER", "3")))
+SPIKE_MIN_BALANCE_FRACTION = min(1.0, max(0.0, float(os.environ.get("RELAY_RADAR_SPIKE_MIN_BALANCE_FRACTION", "0.05"))))
+SPIKE_BASELINE_DAYS = max(1, int(os.environ.get("RELAY_RADAR_SPIKE_BASELINE_DAYS", "7")))
+SPIKE_MIN_BASELINE_HOURS = min(
+    SPIKE_BASELINE_DAYS * 24,
+    max(6, int(os.environ.get("RELAY_RADAR_SPIKE_MIN_BASELINE_HOURS", "24"))),
+)
+SPIKE_COOLDOWN_SECONDS = max(0, int(os.environ.get("RELAY_RADAR_SPIKE_COOLDOWN_SECONDS", "3600")))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
 REFRESH_LOCK = threading.Lock()
@@ -94,6 +102,7 @@ CREATE TABLE IF NOT EXISTS stations (
   unit TEXT NOT NULL DEFAULT '',
   low_threshold REAL,
   days_threshold REAL DEFAULT 3,
+  spike_enabled INTEGER NOT NULL DEFAULT 1,
   enabled INTEGER NOT NULL DEFAULT 1,
   sort INTEGER NOT NULL DEFAULT 0,
   builtin INTEGER NOT NULL DEFAULT 0,
@@ -202,6 +211,9 @@ def init_db() -> None:
     scols = [r[1] for r in conn.execute("PRAGMA table_info(stations)").fetchall()]
     if "days_threshold" not in scols:
         conn.execute("ALTER TABLE stations ADD COLUMN days_threshold REAL DEFAULT 3")
+        conn.commit()
+    if "spike_enabled" not in scols:
+        conn.execute("ALTER TABLE stations ADD COLUMN spike_enabled INTEGER NOT NULL DEFAULT 1")
         conn.commit()
     # v0.2 alert_state had one state per (station, channel) for balance alerts.
     # v0.3 adds independent health/collection states, keyed by scope.
@@ -712,6 +724,7 @@ EVENT_LABELS = {
     "auth_failed": "令牌失效",
     "collect_failed": "读取失败",
     "collect_recovered": "读取恢复",
+    "consumption_spike": "异常消耗",
     "test": "测试",
 }
 
@@ -1097,6 +1110,90 @@ def process_health_event(ev: dict) -> None:
         conn.close()
 
 
+def build_spike_alert(station, det: dict, balance: float, ts: int,
+                      forecast: dict | None = None) -> tuple[str, str]:
+    name = station["name"]
+    unit = station["unit"] or ""
+    disp = fmt_balance(balance, unit) or fmt_number(balance)
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    title = "异常消耗 · " + name
+    lines = [
+        "%s 最近 1 小时消耗异常偏高：" % name,
+        "- 最近 1 小时消耗：−%s" % (fmt_balance(det["recent_spend"], unit) or fmt_number(det["recent_spend"])),
+        "- 过去 %d 天活跃小时基线：约 %s/小时（%d 个活跃小时）" % (
+            SPIKE_BASELINE_DAYS, fmt_balance(det["baseline_hourly"], unit) or "0",
+            det.get("baseline_active_hours") or 0),
+        "- 触发线：%s（%g×基线 = %s；余额 %g%% = %s）" % (
+            fmt_balance(det["threshold"], unit) or "",
+            SPIKE_MULTIPLIER,
+            fmt_balance(det["threshold_by_baseline"], unit) or "",
+            SPIKE_MIN_BALANCE_FRACTION * 100,
+            fmt_balance(det["threshold_by_balance"], unit) or ""),
+        "- 当前余额：%s" % disp,
+    ]
+    if forecast and forecast.get("days_remaining") is not None:
+        lines.append("- 预计可用：%.1f 天" % forecast["days_remaining"])
+    lines.append("时间：%s" % when)
+    return title, "\n".join(lines)
+
+
+def process_spike_event(ev: dict) -> None:
+    """Notify when one hour's consumption is far above the station's own baseline."""
+    try:
+        station_id = int(ev["station_id"])
+        balance = float(ev["balance"])
+        ts = int(ev.get("ts") or time.time())
+        now = int(ev.get("now") or time.time())
+    except Exception:
+        return
+    conn = db()
+    try:
+        st = station_by_id(conn, station_id)
+        if st is None or not st["enabled"] or not st["spike_enabled"]:
+            conn.execute("DELETE FROM alert_state WHERE station_id=? AND scope='spike'", (station_id,))
+            conn.commit()
+            return
+        channels = conn.execute("SELECT * FROM alert_channels WHERE enabled=1 ORDER BY id").fetchall()
+        if not channels:
+            return
+        det = compute_spike(conn, st, balance, now)
+        if det.get("reason") != "ok" or not det.get("is_spike"):
+            return
+        forecast = compute_forecast(conn, st, balance, now)
+        title, body = build_spike_alert(st, det, balance, ts, forecast)
+        for ch in channels:
+            row = conn.execute(
+                "SELECT last_notified_at FROM alert_state WHERE station_id=? AND channel_id=? AND scope='spike'",
+                (station_id, ch["id"]),
+            ).fetchone()
+            last = row["last_notified_at"] if row else None
+            if last is not None and (now - last) < SPIKE_COOLDOWN_SECONDS:
+                continue
+            payload = {
+                "event": "consumption_spike", "event_label": EVENT_LABELS["consumption_spike"],
+                "title": title, "message": body,
+                "station": {
+                    "id": st["id"], "name": st["name"], "adapter": st["adapter"],
+                    "unit": st["unit"], "balance": balance,
+                    "balance_display": fmt_balance(balance, st["unit"]),
+                },
+                "spike": det,
+                "days_remaining": forecast.get("days_remaining"),
+                "timestamp": ts,
+                "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+                "source": "relay-radar",
+            }
+            ok, attempts, err = deliver_alert(ch, title, body, payload)
+            _record_alert_log(ch, "consumption_spike", st, title, ok, attempts, err, ts=now)
+            print("[alert] spike %s %s %s attempts=%s%s" % (
+                ch["kind"], ch["name"], "ok" if ok else "FAILED", attempts,
+                (" error=" + (err or "")) if not ok else ""), flush=True)
+            _upsert_alert_state(conn, station_id, ch["id"], "spike", "spike", now if ok else last, now)
+            conn.commit()
+    finally:
+        conn.close()
+
+
 def alert_worker() -> None:
     while not STOP.is_set():
         try:
@@ -1106,6 +1203,8 @@ def alert_worker() -> None:
         try:
             if ev.get("type") == "health":
                 process_health_event(ev)
+            elif ev.get("type") == "spike":
+                process_spike_event(ev)
             else:
                 process_alert_event(ev)
         except Exception as e:
@@ -1220,8 +1319,14 @@ def alerts_payload() -> dict:
             "ok": bool(r["ok"]), "attempts": r["attempts"], "error": r["error"],
         })
     conn.close()
-    return {"channels": channels, "logs": logs, "cooldown_seconds": ALERT_COOLDOWN_SECONDS,
-            "max_attempts": ALERT_MAX_ATTEMPTS, "health_fail_threshold": HEALTH_FAIL_THRESHOLD}
+    return {
+        "channels": channels, "logs": logs, "cooldown_seconds": ALERT_COOLDOWN_SECONDS,
+        "max_attempts": ALERT_MAX_ATTEMPTS, "health_fail_threshold": HEALTH_FAIL_THRESHOLD,
+        "spike_multiplier": SPIKE_MULTIPLIER,
+        "spike_min_balance_fraction": SPIKE_MIN_BALANCE_FRACTION,
+        "spike_min_baseline_hours": SPIKE_MIN_BASELINE_HOURS,
+        "spike_cooldown_seconds": SPIKE_COOLDOWN_SECONDS,
+    }
 
 
 def _store_sample(station_id: int, ok: bool, balance=None, detail=None, error=None, error_kind=None) -> int:
@@ -1282,6 +1387,7 @@ def refresh_station(station_id: int) -> bool:
         ALERT_QUEUE.put({"type": "balance", "station_id": station_id, "balance": float(balance), "ts": ts})
         ALERT_QUEUE.put({"type": "health", "station_id": station_id, "ok": True,
                          "balance": float(balance), "ts": ts})
+        ALERT_QUEUE.put({"type": "spike", "station_id": station_id, "balance": float(balance), "ts": ts})
         return True
     except AdapterError as e:
         ts = _store_sample(station_id, False, error=str(e), error_kind=e.kind)
@@ -1451,6 +1557,96 @@ def compute_forecast(conn, st, balance, now: int) -> dict:
     return out
 
 
+def _median(values) -> float:
+    vals = sorted(values)
+    n = len(vals)
+    if n == 0:
+        return 0.0
+    return float(vals[n // 2]) if n % 2 else float((vals[n // 2 - 1] + vals[n // 2]) / 2.0)
+
+
+def compute_spike(conn, st, balance, now: int) -> dict:
+    """Detect an abnormal 1-hour burn versus the median active-hour baseline.
+
+    Baseline = completed hourly buckets over the previous 7d (or available
+    coverage), excluding the latest rolling hour. Only positive-consumption
+    buckets form the median so a mostly idle station does not get a zero
+    baseline that would make every active hour look anomalous.
+    """
+    sid = st["id"]
+    out = {
+        "enabled": bool(st["spike_enabled"]), "is_spike": False, "reason": "disabled",
+        "recent_spend": 0.0, "baseline_hourly": None, "baseline_hours": 0,
+        "baseline_active_hours": 0, "baseline_coverage_hours": 0.0,
+        "threshold": None, "threshold_by_baseline": None, "threshold_by_balance": None,
+        "multiplier": SPIKE_MULTIPLIER, "min_balance_fraction": SPIKE_MIN_BALANCE_FRACTION,
+        "baseline_days": SPIKE_BASELINE_DAYS, "min_baseline_hours": SPIKE_MIN_BASELINE_HOURS,
+        "window_minutes": 60,
+    }
+    if not st["spike_enabled"]:
+        return out
+    recent_flow = _window_flow(conn, sid, now - 3600, now)
+    recent = recent_flow["spend"]
+    out["recent_spend"] = round(recent, 8)
+    out["reason"] = "insufficient_data"
+    earliest_row = conn.execute(
+        "SELECT MIN(ts) AS m FROM samples WHERE station_id=? AND ok=1 AND balance IS NOT NULL", (sid,)
+    ).fetchone()
+    earliest = earliest_row["m"] if earliest_row else None
+    baseline_end = ((now - 3600) // 3600) * 3600
+    window_start = now - SPIKE_BASELINE_DAYS * 86400
+    if earliest is None or baseline_end <= window_start:
+        return out
+    coverage_start = max(window_start, int(earliest))
+    coverage_hours = max(0.0, (baseline_end - coverage_start) / 3600.0)
+    out["baseline_coverage_hours"] = round(coverage_hours, 2)
+    if coverage_hours < SPIKE_MIN_BASELINE_HOURS:
+        return out
+    bucket_start = (coverage_start // 3600) * 3600
+    base = conn.execute(
+        "SELECT ts,balance FROM samples WHERE station_id=? AND ok=1 AND balance IS NOT NULL"
+        " AND ts<? ORDER BY ts DESC,id DESC LIMIT 1", (sid, bucket_start)
+    ).fetchone()
+    rows = conn.execute(
+        "SELECT ts,balance FROM samples WHERE station_id=? AND ok=1 AND balance IS NOT NULL"
+        " AND ts>=? AND ts<? ORDER BY ts,id", (sid, bucket_start, baseline_end)
+    ).fetchall()
+    buckets = {}
+    if base is not None:
+        prev = float(base["balance"])
+        seq = rows
+    else:
+        prev = float(rows[0]["balance"]) if rows else None
+        seq = rows[1:] if rows else []
+    for r in seq:
+        b = float(r["balance"])
+        if prev is not None and b < prev - 1e-12:
+            h = (int(r["ts"]) // 3600) * 3600
+            buckets[h] = buckets.get(h, 0.0) + (prev - b)
+        prev = b
+    hours = int((baseline_end - bucket_start) // 3600)
+    if hours <= 0:
+        return out
+    vals = [buckets.get(bucket_start + i * 3600, 0.0) for i in range(hours)]
+    active = [v for v in vals if v > 1e-12]
+    baseline_hourly = _median(active) if active else 0.0
+    out.update({
+        "baseline_hourly": round(baseline_hourly, 8), "baseline_hours": hours,
+        "baseline_active_hours": len(active), "reason": "no_balance" if balance is None else "ok",
+    })
+    if balance is None:
+        return out
+    by_baseline = baseline_hourly * SPIKE_MULTIPLIER
+    by_balance = max(0.0, float(balance)) * SPIKE_MIN_BALANCE_FRACTION
+    threshold = max(by_baseline, by_balance)
+    out.update({
+        "threshold": round(threshold, 8), "threshold_by_baseline": round(by_baseline, 8),
+        "threshold_by_balance": round(by_balance, 8),
+        "is_spike": bool(recent > 1e-9 and recent + 1e-9 >= threshold),
+    })
+    return out
+
+
 def compute_consumption(conn, st, balance, now: int) -> dict:
     day_start = _local_day_start(now)
     month_start = _local_month_start(now)
@@ -1461,6 +1657,7 @@ def compute_consumption(conn, st, balance, now: int) -> dict:
     return {
         "unit": st["unit"] or "",
         "forecast": compute_forecast(conn, st, balance, now),
+        "spike": compute_spike(conn, st, balance, now),
         "today": today, "month": month, "week": week,
     }
 
@@ -1522,6 +1719,7 @@ def overview_payload():
             "unit": st["unit"],
             "low_threshold": st["low_threshold"],
             "days_threshold": st["days_threshold"],
+            "spike_enabled": bool(st["spike_enabled"]),
             "enabled": enabled,
             "builtin": bool(st["builtin"]),
             "configured": configured,
@@ -1692,6 +1890,7 @@ def create_station(data: dict) -> int:
             raise ValueError("预计可用天数提醒线必须是数字")
         if days_threshold <= 0 or days_threshold > 365:
             raise ValueError("预计可用天数提醒线需在 0–365 天之间")
+    spike_enabled = 1 if data.get("spike_enabled", True) else 0
     conn = db()
     try:
         dup = conn.execute("SELECT id FROM stations WHERE lower(name)=lower(?)", (name,)).fetchone()
@@ -1701,9 +1900,9 @@ def create_station(data: dict) -> int:
         now = int(time.time())
         cur = conn.execute(
             "INSERT INTO stations(adapter,module,name,base_url,token,refresh_token,unit,low_threshold,"
-            "days_threshold,enabled,sort,builtin,created_at,updated_at)"
-            " VALUES(?, 'external', ?, ?, ?, ?, '$', ?, ?, 1, ?, 0, ?, ?)",
-            (adapter, name, base, token, refresh, threshold, days_threshold, sort, now, now),
+            "days_threshold,spike_enabled,enabled,sort,builtin,created_at,updated_at)"
+            " VALUES(?, 'external', ?, ?, ?, ?, '$', ?, ?, ?, 1, ?, 0, ?, ?)",
+            (adapter, name, base, token, refresh, threshold, days_threshold, spike_enabled, sort, now, now),
         )
         conn.commit()
         return int(cur.lastrowid)
@@ -2133,6 +2332,7 @@ class Handler(BaseHTTPRequestHandler):
             new_enabled = bool(st["enabled"])
             new_low = st["low_threshold"]
             new_days = st["days_threshold"]
+            new_spike = bool(st["spike_enabled"])
             if "name" in data:
                 name = str(data.get("name") or "").strip()
                 if not name or len(name) > 40:
@@ -2189,6 +2389,9 @@ class Handler(BaseHTTPRequestHandler):
                     except (TypeError, ValueError):
                         self._error(400, "预计可用天数提醒线需在 0–365 天之间")
                         conn.close(); return
+            if "spike_enabled" in data:
+                new_spike = bool(data.get("spike_enabled"))
+                sets.append("spike_enabled=?"); vals.append(1 if new_spike else 0)
             if st["adapter"] in EXTERNAL_ADAPTERS:
                 if "token" in data and str(data.get("token") or "").strip():
                     sets.append("token=?"); vals.append(_clean_token(str(data["token"])))
@@ -2201,11 +2404,15 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("UPDATE stations SET " + ", ".join(sets) + " WHERE id=?", vals)
             clear_all = not new_enabled
             clear_balance = bool(new_enabled and new_low is None and new_days is None)
+            clear_spike = bool(new_enabled and not new_spike)
             if clear_all:
                 conn.execute("DELETE FROM alert_state WHERE station_id=?", (sid,))
-            elif clear_balance:
-                conn.execute("DELETE FROM alert_state WHERE station_id=? AND scope='balance'", (sid,))
-            if sets or clear_all or clear_balance:
+            else:
+                if clear_balance:
+                    conn.execute("DELETE FROM alert_state WHERE station_id=? AND scope='balance'", (sid,))
+                if clear_spike:
+                    conn.execute("DELETE FROM alert_state WHERE station_id=? AND scope='spike'", (sid,))
+            if sets or clear_all or clear_balance or clear_spike:
                 conn.commit()
             conn.close()
             self._json(200, {"ok": True})

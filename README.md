@@ -9,6 +9,7 @@
 
 - **统一余额总览**：外部中转站 + 自部署服务分组卡片，5 分钟自动采集，支持单站/全部手动刷新
 - **消耗账本 + 耗尽预测**：相邻成功样本做差，余额下降计为消耗，充值/赠送单独识别且不计入负消耗；展示今日/本月消耗、区间日均、按近 24h 速度估算的预计可用天数（数据不足或无明显消耗时明确标注，不硬算）
+- **异常消耗告警**：最近 1 小时消耗 ≥ 3× 活跃小时基线（过去 7 天正消耗桶的中位数）且 ≥ 当前余额 5% 时通知；基线覆盖不足 24h 不判断，充值不计入消耗，独立 60 分钟冷却与每站开关
 - **通用外部站适配**：
   - `newapi`：`/api/user/self` 的 `quota`，按 `/api/status` 的 `quota_per_unit` + `quota_display_type`（CNY / USD / CUSTOM / TOKENS）换算
   - `sub2api`：`/api/v1/auth/me` 的 `balance`，支持 `refresh_token` 自动续期
@@ -18,6 +19,7 @@
   - 渠道：Bark、Telegram、Webhook
   - 余额：金额 ≤ 阈值 **或** 预计可用天数 < 阈值；首次提醒、持续触发冷却提醒（默认 60 分钟）、恢复提醒。天数规则需足够历史（默认 ≥2h 且≥3 点）；金额线可作为兜底
   - 采集健康：令牌失效（401/403）立即通知；网络/解析等读取失败连续 2 次后通知；恢复正常通知一次；持续失败按冷却时间再提醒
+  - 异常消耗：最近 1h 消耗 ≥ 3× 活跃小时基线 且 ≥ 当前余额 5% 时通知（需 ≥24h 历史；默认 60 分钟冷却）
   - 失败重试 3 次（指数退避），发送日志（最近 2000 条），每个渠道可测试发送
   - Telegram 支持自动检测 Chat ID（`getMe` + `getUpdates`）
 - **历史曲线与 CSV**：每次采集留快照，卡片「历史」支持 24 小时 / 7 天 / 30 天，展示区间消耗、充值、日均、最低/最高与最近记录，并可导出 CSV（90 天保留）
@@ -92,6 +94,11 @@ sudo systemctl enable --now relay-radar
 | `RELAY_RADAR_FORECAST_ALERT_MIN_SECONDS` | `7200` | 允许按天数触发提醒的最短观察时长（秒） |
 | `RELAY_RADAR_SAMPLE_RETENTION_DAYS` | `90` | 采样历史保留天数 |
 | `RELAY_RADAR_SAMPLE_MAX_PER_STATION` | `60000` | 每站最大采样条数安全上限 |
+| `RELAY_RADAR_SPIKE_MULTIPLIER` | `3` | 异常消耗倍数阈值（相对活跃小时基线） |
+| `RELAY_RADAR_SPIKE_MIN_BALANCE_FRACTION` | `0.05` | 异常消耗至少占当前余额的比例（避免小额误报） |
+| `RELAY_RADAR_SPIKE_BASELINE_DAYS` | `7` | 小时基线统计天数 |
+| `RELAY_RADAR_SPIKE_MIN_BASELINE_HOURS` | `24` | 至少需要多少小时历史才判断异常 |
+| `RELAY_RADAR_SPIKE_COOLDOWN_SECONDS` | `3600` | 同一站异常消耗提醒冷却 |
 | `RELAY_RADAR_WB_CONFIG` | `/opt/workbuddy2api-panel/config.json` | WorkBuddy2API 配置文件（读取其中 `api_key`） |
 | `RELAY_RADAR_WB_URL` | `http://127.0.0.1:7863` | WorkBuddy2API 网关地址 |
 | `RELAY_RADAR_QODER_ACCOUNTS` | `/opt/qoder2api-hub/accounts` | Qoder2API 账号 JSON 目录（读取 `credits`） |
@@ -182,6 +189,7 @@ pwsh scripts/build-helper.ps1      # Windows PowerShell
 ```bash
 python3 tests/test_health_alerts.py
 python3 tests/test_consumption.py
+python3 tests/test_spike.py
 ```
 
 ## License

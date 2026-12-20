@@ -406,6 +406,7 @@ a { color: inherit; }
   const alertEventLabel = {
     low_enter: "首次余额提醒", low_remind: "持续余额提醒", recovered: "余额恢复", test: "测试",
     auth_failed: "令牌失效", collect_failed: "读取失败", collect_recovered: "读取恢复",
+    consumption_spike: "异常消耗",
   };
   const histRangeLabel = { "24h": "24 小时", "7d": "7 天", "30d": "30 天" };
 
@@ -485,6 +486,10 @@ a { color: inherit; }
     const f = c.forecast || {};
     const unit = s.unit || "";
     const chips = [];
+    const sp = c.spike || {};
+    if (sp.enabled && sp.is_spike) {
+      chips.push(`<span class="usage-chip warn" title="最近 1 小时消耗 ${esc(fmtThreshold(sp.recent_spend, unit))}；活跃小时基线 ${esc(fmtThreshold(sp.baseline_hourly || 0, unit))}/小时，触发线 ${esc(fmtThreshold(sp.threshold || 0, unit))}">⚠ 近 1h 消耗异常</span>`);
+    }
     const thrDays = s.days_threshold;
     if (f.days_remaining != null) {
       const low = f.low_by_days || (thrDays != null && f.eligible_for_alert && f.days_remaining < thrDays);
@@ -674,7 +679,10 @@ a { color: inherit; }
       if (s.adapter === "tokenfree") {
         form += `<p class="note" style="margin-top:10px">不想翻 F12？下载 <a class="help-link" href="/login-helper.zip" download="relay-radar-login-helper.zip">「Relay Radar 登录助手」v0.2.1 通用扩展</a>，登录任意 Sub2API / NewAPI 站点后点一下即可自动识别并导入；TokenFree 会更新当前站点。</p>`;
       }
-      form += `<div class="inline-actions" style="margin-top:6px;margin-bottom:2px"><label class="check"><input type="checkbox" id="enabled-${s.id}" ${s.enabled ? "checked" : ""}> 启用监控与通知</label><span></span></div>`;
+      form += `<div class="inline-actions" style="margin-top:6px;margin-bottom:2px"><span style="display:flex;gap:14px;flex-wrap:wrap">
+        <label class="check"><input type="checkbox" id="enabled-${s.id}" ${s.enabled ? "checked" : ""}> 启用监控与通知</label>
+        <label class="check"><input type="checkbox" id="spike-${s.id}" ${s.spike_enabled ? "checked" : ""}> 异常消耗提醒</label>
+      </span></div>`;
       if (s.module === "external") {
         form += `<div class="inline-actions"><span class="note" style="margin:0">只保存在服务器后端，不会再显示。</span>
           <span>${s.has_token ? `<label class="check"><input type="checkbox" id="clear-${s.id}"> 清除已保存的 Token</label>` : ""}
@@ -707,7 +715,9 @@ a { color: inherit; }
     const unit = $(`#unit-${id}`, row).value.trim();
     const enabledEl = $(`#enabled-${id}`, row);
     const enabled = enabledEl ? enabledEl.checked : true;
-    const body = { low_threshold: thrRaw === "" ? null : Number(thrRaw), days_threshold: daysRaw === "" ? null : Number(daysRaw), unit, enabled };
+    const spikeEl = $(`#spike-${id}`, row);
+    const spike_enabled = spikeEl ? spikeEl.checked : true;
+    const body = { low_threshold: thrRaw === "" ? null : Number(thrRaw), days_threshold: daysRaw === "" ? null : Number(daysRaw), unit, enabled, spike_enabled };
     if (st.module === "external") {
       const tok = $(`#tok-${id}`, row);
       if (tok && tok.value.trim()) body.token = tok.value.trim();
@@ -857,6 +867,7 @@ a { color: inherit; }
       refresh_token: ($("#add-refresh")?.value || "").trim(),
       low_threshold: ($("#add-threshold")?.value || "").trim(),
       days_threshold: ($("#add-days")?.value || "").trim(),
+      spike_enabled: !!$("#add-spike")?.checked,
     };
   }
   function syncAddAdapterFields() {
@@ -884,6 +895,7 @@ a { color: inherit; }
           <input class="input" id="add-threshold" type="number" step="any" min="0" placeholder="不设提醒"></div>
         <div class="form-item"><label for="add-days">预计可用天数线（可选）</label>
           <input class="input" id="add-days" type="number" step="0.5" min="0" max="365" value="3" placeholder="清空关闭"></div>
+        <div class="form-item full"><label class="check"><input type="checkbox" id="add-spike" checked> 启用异常消耗提醒（近 1 小时消耗远高于平时时通知）</label></div>
         <div class="form-item full"><label>显示单位</label>
           <div class="note" style="margin:8px 0 0">NewAPI 自动按站点配置显示 ¥ / $ / 其它；Sub2API 按 $ 显示。</div></div>
       </div>
@@ -933,7 +945,7 @@ a { color: inherit; }
       }
     }
     const body = { name: f.name, adapter: f.adapter, base_url: f.base_url, token: f.token,
-                   low_threshold: threshold, days_threshold: daysThreshold };
+                   low_threshold: threshold, days_threshold: daysThreshold, spike_enabled: f.spike_enabled };
     if (f.adapter === "sub2api" && f.refresh_token) body.refresh_token = f.refresh_token;
     const btn = $("[data-add-save]");
     btn.disabled = true; btn.textContent = "保存中…";
@@ -1002,11 +1014,16 @@ a { color: inherit; }
     if (alertEditing != null && !editing) { alertEditing = null; alertAdding = false; }
     const showForm = alertAdding || editing;
     const cooldownMin = Math.max(1, Math.round((alertsData.cooldown_seconds || 0) / 60));
+    const spikeMult = alertsData.spike_multiplier || 3;
+    const spikePct = Math.round((alertsData.spike_min_balance_fraction || 0.05) * 100);
+    const spikeMinH = alertsData.spike_min_baseline_hours || 24;
+    const spikeCoolMin = Math.max(1, Math.round((alertsData.spike_cooldown_seconds || 3600) / 60));
     let html = `<div class="alert-rule">
       <span class="rule-chip">余额规则：金额 ≤ 线 或 预计可用 &lt; 天数线</span>
       <span class="rule-chip">持续触发：每 ${cooldownMin} 分钟冷却</span>
       <span class="rule-chip">令牌失效：立即通知</span>
       <span class="rule-chip">读取失败：连续 ${alertsData.health_fail_threshold || 2} 次后通知</span>
+      <span class="rule-chip">异常消耗：近 1h ≥ ${spikeMult}× 活跃小时基线 且 ≥ 余额 ${spikePct}%（基线需 ${spikeMinH}h 数据，冷却 ${spikeCoolMin} 分钟）</span>
       <span class="rule-chip">恢复正常：通知一次</span>
       <span class="rule-chip">失败重试：${alertsData.max_attempts || 3} 次（退避）</span>
     </div>
