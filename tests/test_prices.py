@@ -102,6 +102,14 @@ def close(a, b, tol=1e-6):
 
 def main():
     server.init_db()
+    # Conservative model-key normalization for cross-site grouping.
+    assert server.normalize_model_key("claude-haiku-5.5") == "claude-haiku-5-5"
+    assert server.normalize_model_key("Claude_Haiku_5_5") == "claude-haiku-5-5"
+    assert server.normalize_model_key("claude-haiku-5-5") == "claude-haiku-5-5"
+    assert server.normalize_model_key("claude-haiku-5") == "claude-haiku-5"
+    assert server.normalize_model_key("claude-haiku-5") != server.normalize_model_key("claude-haiku-5.5")
+    assert server.normalize_model_key(" GPT 5.6  Sol ") == "gpt-5-6-sol"
+    print("PASS conservative model-key normalization keeps distinct versions apart")
     up = ThreadingHTTPServer(("127.0.0.1", 0), FakeUpstream)
     threading.Thread(target=up.serve_forever, daemon=True).start()
     base = "http://127.0.0.1:%d" % up.server_address[1]

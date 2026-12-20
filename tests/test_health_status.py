@@ -32,6 +32,12 @@ def helper_cases():
     assert server.suggested_floor_for_unit("CNY") == 1.0
     assert server.suggested_floor_for_unit("积分") == 100.0
     print("PASS suggested default floors: fiat 1 / points 100")
+    assert server.fmt_balance(0.07, "¥") == "¥0.07"
+    assert server.fmt_balance(9.3, "¥") == "¥9.30"
+    assert server.fmt_balance(0.07, "$") == "$0.07"
+    assert server.fmt_balance(0.3, "$") == "$0.30"
+    assert server.fmt_balance(9169, "积分") == "9,169 积分"
+    print("PASS fiat balances consistently use two decimals; points stay integers")
 
     # Dragon-like: no rules usable, low balance, no alert active.
     h = server.assess_station_health(st(unit="$", low=None), 0.07,

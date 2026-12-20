@@ -1890,6 +1890,21 @@ def price_loop() -> None:
         STOP.wait(PRICE_POLL_SECONDS)
 
 
+def normalize_model_key(name: str) -> str:
+    """Conservative display-key normalizer for cross-site model grouping.
+
+    Merges case/whitespace/underscore and numeric-dot spellings
+    (`claude-haiku-5.5` == `claude-haiku-5-5`) but never drops a version
+    component: `claude-haiku-5` stays distinct from `claude-haiku-5-5`.
+    """
+    s = str(name or "").strip().lower()
+    s = s.replace("_", "-")
+    s = re.sub(r"\s+", "-", s)
+    s = re.sub(r"(?<=\d)\.(?=\d)", "-", s)
+    s = re.sub(r"-+", "-", s).strip("-")
+    return s
+
+
 def prices_payload() -> dict:
     conn = db()
     supported = tuple(PRICE_COLLECTORS.keys())
@@ -1921,6 +1936,9 @@ def prices_payload() -> dict:
                     excluded = json.loads(last["excluded_json"] or "{}")
                 except Exception:
                     excluded = {}
+        for o in offers:
+            if isinstance(o, dict):
+                o["model_key"] = normalize_model_key(o.get("model"))
         stations.append({
             "id": sid, "name": st["name"], "adapter": st["adapter"], "base_url": st["base_url"],
             "enabled": bool(st["enabled"]), "rate_enabled": bool(st["rate_enabled"]),
@@ -2192,8 +2210,7 @@ def fmt_balance(v, unit: str) -> str | None:
     if unit.upper() in ("USD", "$"):
         return "${:,.2f}".format(float(v))
     if unit.upper() in ("CNY", "¥", "￥"):
-        s = "{:,.2f}".format(float(v)) if abs(float(v)) >= 1 else "{:,.4f}".format(float(v)).rstrip("0").rstrip(".")
-        return "¥" + s
+        return "¥{:,.2f}".format(float(v))
     num = fmt_number(float(v))
     return (num + " " + unit).strip() if unit else num
 

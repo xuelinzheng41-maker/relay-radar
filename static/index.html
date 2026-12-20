@@ -361,6 +361,39 @@ a { color: inherit; }
 .price-flag.neutral { border-color: var(--line); color: var(--faint); background: transparent; }
 .price-more { color: var(--faint); font-size: 10.5px; margin: 7px 0 0; }
 
+/* ---------- P1 refinements ---------- */
+.hist-coverage { margin: 0 0 12px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line);
+  color: var(--muted); font-size: 11.5px; line-height: 1.55; background: rgba(5,10,19,.24); }
+.hist-coverage.warn { color: #ffd08a; border-color: rgba(255,180,84,.28); background: rgba(255,180,84,.07); }
+.rate-toolbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rate-controls { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
+.rate-controls .input { height: 36px; border-radius: 10px; font-size: 12px; }
+.rate-controls #rate-search { flex: 1 1 260px; min-width: 190px; }
+.rate-controls #rate-sort { flex: 1 1 190px; min-width: 160px; }
+.rate-hint { margin: 0 0 10px; }
+.rate-table-wrap { max-height: none !important; overflow-x: auto; overflow-y: visible; }
+.price-exclusions { margin: 8px 0 4px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 11px; background: rgba(5,10,19,.24); }
+.price-excl-title { color: var(--muted); font-size: 11.5px; font-weight: 650; margin-bottom: 4px; }
+.price-excl-row { color: var(--faint); font-size: 11.5px; line-height: 1.65; overflow-wrap: anywhere; }
+.price-excl-row b { color: var(--muted); font-weight: 600; }
+.price-model-head .pm-sub { overflow-wrap: anywhere; }
+.rule-warning .inline-link { margin-left: 8px; border: 0; background: transparent; color: #ffe1a8; font: inherit; font-weight: 700;
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer; padding: 0; white-space: nowrap; }
+.settings-pick-toolbar { margin: 0 0 12px; }
+.settings-pick-toolbar .input { height: 38px; border-radius: 10px; font-size: 12.5px; }
+.settings-pick-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.settings-pick { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border: 1px solid var(--line);
+  border-radius: 12px; background: rgba(5,10,19,.25); padding: 10px 11px; color: var(--muted); cursor: pointer; font: inherit; }
+.settings-pick:hover { border-color: var(--line-2); background: rgba(255,255,255,.035); }
+.pick-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pick-main b { color: var(--text); font-size: 12.5px; overflow-wrap: anywhere; }
+.pick-main small { color: var(--faint); font-size: 10.5px; line-height: 1.4; }
+.pick-badges { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex-shrink: 0; }
+.pick-arrow { color: var(--faint); font-size: 14px; flex-shrink: 0; }
+.settings-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.settings-nav .btn { height: 31px; padding: 0 10px; font-size: 11.5px; }
+.settings-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
 /* ---------- toast ---------- */
 .toast { position: fixed; left: 50%; bottom: 28px; z-index: 99; transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
   max-width: min(90vw, 520px); padding: 10px 15px; border-radius: 12px; background: #17273d; border: 1px solid var(--line-2);
@@ -379,6 +412,7 @@ a { color: inherit; }
 }
 @media (max-width: 520px) {
   .summary { grid-template-columns: repeat(2, 1fr); }
+  .settings-pick-list { grid-template-columns: 1fr; }
   .brand-name small { display: none; }
   .topbar { gap: 8px; }
   .top-actions { gap: 6px; }
@@ -474,6 +508,9 @@ a { color: inherit; }
   let busy = false;
   let alertsData = null;
   let ratesData = null;
+  let rateQuery = "";
+  let rateSort = "asc";
+  let settingsQuery = "";
   let pricesData = null;
   let priceQuery = "";
   let priceMetric = "input";
@@ -571,6 +608,12 @@ a { color: inherit; }
     const d = new Date(ts * 1000);
     const p = n => String(n).padStart(2, "0");
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+  function fullShort(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    const p = n => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
   }
   function fmtThreshold(v, unit) {
     if (v == null) return "";
@@ -676,8 +719,12 @@ a { color: inherit; }
     const lf = s.last_failure;
     const failInfo = s.recent_failures > 0
       ? `<div class="read-issues">近 24h 读取失败 <b>${esc(s.recent_failures)}</b> 次${lf ? ` · 最近 ${esc(timeHM(lf.ts))} ${esc(failureKindLabel[lf.error_kind] || "读取异常")}` : ""}${s.read_status === "ok" ? " · 当前已恢复" : ""}</div>` : "";
-    const ruleWarning = (!isUnbound && !isPaused && s.rule_warning)
-      ? `<div class="rule-warning">${esc(s.rule_warning)}</div>` : "";
+    let ruleWarningHtml = "";
+    if (!isUnbound && !isPaused && s.rule_warning) {
+      const quick = s.low_threshold == null && s.enabled
+        ? `<button class="inline-link" type="button" data-act="default-floor">采用默认 ${esc(fmtThreshold(defaultFloorForUnit(s.unit), s.unit))}</button>` : "";
+      ruleWarningHtml = `<div class="rule-warning"><span>${esc(s.rule_warning)}</span>${quick}</div>`;
+    }
     const threshold = isUnbound ? "" : reminderHtml(s);
     const usage = usageHtml(s);
     let footer = "";
@@ -706,7 +753,7 @@ a { color: inherit; }
       </div>
       <div class="balance-box"><div class="balance-kicker">${esc(kicker)}</div>${valueHtml}</div>
       <div class="meta">${esc(metaText(s))}</div>
-      ${usage}${threshold}${ruleWarning}${failInfo}${error}${footer}
+      ${usage}${threshold}${ruleWarningHtml}${failInfo}${error}${footer}
     </article>`;
   }
 
@@ -779,6 +826,26 @@ a { color: inherit; }
     }
   }
 
+  async function applyDefaultFloor(id, fromSettings = false) {
+    const s = state && state.stations.find(x => x.id === id);
+    if (!s) return;
+    const floor = defaultFloorForUnit(s.unit);
+    try {
+      await api("/api/stations/" + id, { method: "POST", body: { low_threshold: floor } });
+      let data;
+      try {
+        data = await api("/api/refresh", { method: "POST", body: { id } });
+      } catch (refreshErr) {
+        if (String(refreshErr.message || "").includes("刷新正在进行")) data = await api("/api/overview");
+        else throw refreshErr;
+      }
+      state = data; renderOverview();
+      if (fromSettings) openSettings(id);
+      const h = data.stations.find(x => x.id === id);
+      showToast(`已为 ${s.name} 采用默认金额线 ${fmtThreshold(floor, s.unit)}` + (h && ["critical", "triggered"].includes(h.health) ? " · 已触发余额提醒" : ""));
+    } catch (e) { showToast(e.message || "设置默认金额线失败", true); }
+  }
+
   // ---------- modal ----------
   function closeModal() {
     historySeq += 1;
@@ -795,63 +862,105 @@ a { color: inherit; }
     $("#modal-foot").hidden = !footHtml;
     $("#modal").hidden = false;
   }
+  function defaultFloorForUnit(unit) {
+    const u = String(unit || "").trim().toUpperCase();
+    return ["", "¥", "￥", "CNY", "$", "USD"].includes(u) ? 1 : 100;
+  }
+  function stationSettingsForm(s) {
+    const hm = healthMeta[s.health] || ["无法判断", "unprotected"];
+    const rm = readMeta[s.read_status] || ["未知", "error"];
+    const acc = accentOf[s.adapter] || "#7cc4ff";
+    const unitChoices = [["¥", "¥ · 人民币"], ["$", "$ · 美元"], ["积分", "积分"]];
+    const currentUnit = s.unit || "";
+    let unitOpts = unitChoices.map(([v, l]) =>
+      `<option value="${esc(v)}" ${currentUnit === v ? "selected" : ""}>${esc(l)}</option>`).join("");
+    if (!currentUnit) unitOpts = `<option value="" selected>未设置（请选择）</option>` + unitOpts;
+    else if (!unitChoices.some(([v]) => v === currentUnit)) {
+      unitOpts = `<option value="${esc(currentUnit)}" selected>${esc(currentUnit)}（当前自定义值）</option>` + unitOpts;
+    }
+    let form = `<div class="form-grid">
+      <div class="form-item full"><label for="name-${s.id}">站点显示名称</label>
+        <input class="input" id="name-${s.id}" type="text" maxlength="40" value="${esc(s.name)}" placeholder="站点名称" autocomplete="off"></div>
+      <div class="form-item"><label for="thr-${s.id}">低余额金额线（可选）</label>
+        <input class="input" id="thr-${s.id}" type="number" step="any" min="0" placeholder="不设提醒" value="${s.low_threshold != null ? esc(s.low_threshold) : ""}"></div>
+      <div class="form-item"><label for="days-${s.id}">预计可用天数线（可选）</label>
+        <input class="input" id="days-${s.id}" type="number" step="0.5" min="0" max="365" placeholder="清空关闭" value="${s.days_threshold != null ? esc(s.days_threshold) : ""}"></div>
+      <div class="form-item"><label for="unit-${s.id}">显示单位（仅影响显示与阈值格式）</label>
+        <select class="input" id="unit-${s.id}">${unitOpts}</select></div>`;
+    if (s.low_threshold == null) {
+      form += `<div class="form-item"><label>快捷操作</label>
+        <button class="btn ghost" type="button" data-settings-default-floor="${s.id}" data-unit="${esc(s.unit || "")}">采用默认金额线 ${esc(fmtThreshold(defaultFloorForUnit(s.unit), s.unit))}</button></div>`;
+    }
+    if (s.adapter === "bearlab" || s.adapter === "newapi") {
+      form += `<div class="form-item full"><label for="tok-${s.id}">Access Token ${s.has_token ? "· 已保存" : ""}</label>
+        <input class="input token" id="tok-${s.id}" data-field="token" type="password" autocomplete="new-password" spellcheck="false"
+          placeholder="${s.has_token ? "留空则保持当前 Token；填写则替换" : (s.adapter === "bearlab" ? "粘贴 BearLab 的 access_token" : "粘贴 NewAPI 长期访问令牌（PAT）")}">
+        <p class="note" style="margin:5px 0 0">NewAPI 请使用长期访问令牌；网页登录后的 15 分钟 JWT 会自动过期。</p></div>`;
+    }
+    if (s.adapter === "tokenfree" || s.adapter === "sub2api") {
+      form += `<div class="form-item"><label for="tok-${s.id}">Access Token ${s.has_token ? "· 已保存" : ""}</label>
+        <input class="input token" id="tok-${s.id}" data-field="token" type="password" autocomplete="new-password" spellcheck="false"
+          placeholder="${s.has_token ? "留空则保持不变" : (s.adapter === "tokenfree" ? "粘贴 auth_token" : "粘贴 access_token（Bearer 后面的部分）")}"></div>
+        <div class="form-item"><label for="rtok-${s.id}">Refresh Token · 可选</label>
+        <input class="input token" id="rtok-${s.id}" data-field="refresh_token" type="password" autocomplete="new-password" spellcheck="false"
+          placeholder="${s.has_refresh_token ? "已保存；留空不变" : "粘贴 refresh_token 可自动续期"}"></div>`;
+    }
+    form += `</div><div class="inline-actions" style="margin-top:10px;margin-bottom:2px"><span style="display:flex;gap:14px;flex-wrap:wrap">
+      <label class="check"><input type="checkbox" id="enabled-${s.id}" ${s.enabled ? "checked" : ""}> 启用监控与通知</label>
+      <label class="check"><input type="checkbox" id="spike-${s.id}" ${s.spike_enabled ? "checked" : ""}> 异常消耗提醒</label>
+      ${s.supports_rates ? `<label class="check"><input type="checkbox" id="rate-${s.id}" ${s.rate_enabled ? "checked" : ""}> 分组倍率 / 模型比价</label>` : ""}
+    </span></div>`;
+    if (s.module === "external") {
+      form += `<div class="inline-actions"><span class="note" style="margin:0">Token 只保存在后端、不会回显；不要把 Token 发给任何人。</span>
+        <span>${s.has_token ? `<label class="check"><input type="checkbox" id="clear-${s.id}"> 清除已保存的 Token</label>` : ""}
+        ${s.builtin ? `<span class="note" style="margin:0">内置站点不可删除，可取消「启用」暂停</span>`
+          : `<button class="btn ghost danger" type="button" data-delete-station="${s.id}">删除自定义站点</button>`}
+        <button class="btn primary" type="button" data-save="${s.id}">保存并刷新</button></span></div>`;
+    } else {
+      form += `<div class="inline-actions"><span class="note" style="margin:0">自部署服务直接读取本地网关数据；内置站点不可删除，可取消启用。</span>
+        <button class="btn primary" type="button" data-save="${s.id}">保存并刷新</button></div>`;
+    }
+    return `<div class="settings-row" data-setting-id="${s.id}" style="--accent:${acc}">
+      <div class="sr-head"><div class="sr-name"><span class="adot"></span>${esc(s.name)}<small>${s.module === "external" ? "外部中转站" : "自部署"}</small></div>
+        <span class="settings-status"><span class="pill ${hm[1]}">${esc(hm[0])}</span><span class="read-badge ${rm[1]}">${esc(rm[0])}</span></span></div>
+      <div class="settings-form">${form}</div>
+    </div>`;
+  }
+  function renderSettingsPickList() {
+    const box = $("#settings-pick-list");
+    if (!box || !state) return;
+    const q = settingsQuery.trim().toLowerCase();
+    const rows = state.stations.filter(s =>
+      !q || String(s.name || "").toLowerCase().includes(q) || String(adapterKind[s.adapter] || "").toLowerCase().includes(q)
+    ).map(s => {
+      const hm = healthMeta[s.health] || ["无法判断", "unprotected"];
+      const rm = readMeta[s.read_status] || ["未知", "error"];
+      return `<button class="settings-pick" type="button" data-setting-open="${s.id}" style="--accent:${accentOf[s.adapter] || "#7cc4ff"}">
+        <span class="pick-main"><b>${esc(s.name)}</b><small>${esc(adapterKind[s.adapter] || "")}</small></span>
+        <span class="pick-badges"><span class="pill ${hm[1]}">${esc(hm[0])}</span><span class="read-badge ${rm[1]}">${esc(rm[0])}</span></span>
+        <span class="pick-arrow">→</span></button>`;
+    }).join("");
+    box.innerHTML = rows || `<div class="empty-note">没有匹配「${esc(settingsQuery.trim())}」的站点。</div>`;
+  }
   function openSettings(focusId) {
     if (!state) return;
-    const rows = state.stations.map(s => {
-      const sm = readMeta[s.read_status] || ["未知", "error"];
-      const acc = accentOf[s.adapter] || "#7cc4ff";
-      let form = `<div class="form-grid">
-        <div class="form-item full"><label for="name-${s.id}">站点显示名称</label>
-          <input class="input" id="name-${s.id}" type="text" maxlength="40" value="${esc(s.name)}" placeholder="站点名称" autocomplete="off"></div>
-        <div class="form-item"><label for="thr-${s.id}">低余额金额线（可选）</label>
-          <input class="input" id="thr-${s.id}" type="number" step="any" placeholder="不设提醒" value="${s.low_threshold != null ? esc(s.low_threshold) : ""}"></div>
-        <div class="form-item"><label for="days-${s.id}">预计可用天数线（可选）</label>
-          <input class="input" id="days-${s.id}" type="number" step="0.5" min="0" max="365" placeholder="清空关闭" value="${s.days_threshold != null ? esc(s.days_threshold) : ""}"></div>
-        <div class="form-item"><label for="unit-${s.id}">显示单位</label>
-          <input class="input" id="unit-${s.id}" type="text" maxlength="16" value="${esc(s.unit || "")}" placeholder="如 积分 / $"></div>`;
-      if (s.adapter === "bearlab" || s.adapter === "newapi") {
-        form += `<div class="form-item full"><label for="tok-${s.id}">Access Token ${s.has_token ? "· 已保存" : ""}</label>
-          <input class="input token" id="tok-${s.id}" data-field="token" type="password" autocomplete="new-password" spellcheck="false"
-            placeholder="${s.has_token ? "留空则保持当前 Token；填写则替换" : (s.adapter === "bearlab" ? "粘贴 BearLab 的 access_token" : "粘贴 access_token（Bearer 后面的部分）")}"></div>`;
-      }
-      if (s.adapter === "tokenfree" || s.adapter === "sub2api") {
-        form += `<div class="form-item"><label for="tok-${s.id}">Access Token ${s.has_token ? "· 已保存" : ""}</label>
-          <input class="input token" id="tok-${s.id}" data-field="token" type="password" autocomplete="new-password" spellcheck="false"
-            placeholder="${s.has_token ? "留空则保持不变" : (s.adapter === "tokenfree" ? "粘贴 auth_token" : "粘贴 access_token（Bearer 后面的部分）")}"></div>
-          <div class="form-item"><label for="rtok-${s.id}">Refresh Token · 可选</label>
-          <input class="input token" id="rtok-${s.id}" data-field="refresh_token" type="password" autocomplete="new-password" spellcheck="false"
-            placeholder="${s.has_refresh_token ? "已保存；留空不变" : "粘贴 refresh_token 可自动续期"}"></div>`;
-      }
-      form += `</div>`;
-      if (s.adapter === "tokenfree") {
-        form += `<p class="note" style="margin-top:10px">不想翻 F12？下载 <a class="help-link" href="/login-helper.zip" download="relay-radar-login-helper.zip">「Relay Radar 登录助手」v0.2.1 通用扩展</a>，登录任意 Sub2API / NewAPI 站点后点一下即可自动识别并导入；TokenFree 会更新当前站点。</p>`;
-      }
-      form += `<div class="inline-actions" style="margin-top:6px;margin-bottom:2px"><span style="display:flex;gap:14px;flex-wrap:wrap">
-        <label class="check"><input type="checkbox" id="enabled-${s.id}" ${s.enabled ? "checked" : ""}> 启用监控与通知</label>
-        <label class="check"><input type="checkbox" id="spike-${s.id}" ${s.spike_enabled ? "checked" : ""}> 异常消耗提醒</label>
-        ${s.supports_rates ? `<label class="check"><input type="checkbox" id="rate-${s.id}" ${s.rate_enabled ? "checked" : ""}> 分组倍率 / 模型比价</label>` : ""}
-      </span></div>`;
-      if (s.module === "external") {
-        form += `<div class="inline-actions"><span class="note" style="margin:0">只保存在服务器后端，不会再显示。</span>
-          <span>${s.has_token ? `<label class="check"><input type="checkbox" id="clear-${s.id}"> 清除已保存的 Token</label>` : ""}
-          ${!s.builtin ? `<button class="btn ghost danger" type="button" data-delete-station="${s.id}">删除站点</button>` : ""}
-          <button class="btn primary" type="button" data-save="${s.id}">保存并刷新</button></span></div>`;
-      } else {
-        form += `<div class="inline-actions"><span class="note" style="margin:0">自部署服务直接读取本地网关数据。</span>
-          <button class="btn primary" type="button" data-save="${s.id}">保存并刷新</button></div>`;
-      }
-      return `<div class="settings-row" data-setting-id="${s.id}" style="--accent:${acc}">
-        <div class="sr-head"><div class="sr-name"><span class="adot"></span>${esc(s.name)}<small>${s.module === "external" ? "外部中转站" : "自部署"}</small></div>
-          <span class="pill ${sm[1]}">${esc(sm[0])}</span></div>
-        <div class="settings-form">${form}</div>
-      </div>`;
-    }).join("");
-    const body = `<p class="note">外部站的 Token 从你浏览器里已登录的站点获取：按 F12 → Network → 找 <span class="help-code">/api/user/self</span> 或 <span class="help-code">/v1/me/points</span> 的请求 → 复制 <span class="help-code">Authorization</span> 中 Bearer 后面那串。Token 只提交到这个面板的后端，接口不会回显。</p>${rows}`;
-    openModal("站点设置", "绑定登录令牌、调整余额与预计可用天数提醒规则。设置保存后只影响本面板。", body, "");
-    if (focusId) {
-      const row = $(`[data-setting-id="${focusId}"]`);
-      if (row) setTimeout(() => row.scrollIntoView({ block: "center" }), 40);
+    if (!focusId) {
+      settingsQuery = "";
+      const body = `<p class="note">先选择要修改的站点，再进入单站表单。内置站点不能删除，可以暂停；显示单位只影响展示，不会修改原始余额。</p>
+        <div class="settings-pick-toolbar"><input class="input" id="settings-search" type="search" placeholder="搜索站点名称 / 类型，例如 Dragon、NewAPI" autocomplete="off" spellcheck="false"></div>
+        <div id="settings-pick-list" class="settings-pick-list">${""}</div>`;
+      openModal("站点设置", "选择一个站点后修改名称、提醒线、显示单位或凭据。", body, "");
+      renderSettingsPickList();
+      setTimeout(() => { try { $("#settings-search")?.focus(); } catch (e) {} }, 30);
+      return;
     }
+    const s = state.stations.find(x => x.id === Number(focusId));
+    if (!s) { openSettings(); return; }
+    const body = `<div class="settings-nav"><button class="btn ghost" type="button" data-settings-back>← 全部站点</button>
+        <span class="note" style="margin:0">正在编辑：${esc(s.name)}</span></div>
+      <p class="note">Token 输入框始终为密码框，保存后不回显。不要把 Token 发给任何人，也不要在截图/聊天中展示；如被泄露请立即到站点撤销并重新生成。</p>
+      ${stationSettingsForm(s)}`;
+    openModal("站点设置 · " + s.name, "单站设置，只影响这个站点；修改会保留同一站点 ID、历史与告警基线。", body, "");
   }
   async function saveStation(id) {
     const row = $(`[data-setting-id="${id}"]`);
@@ -926,9 +1035,23 @@ a { color: inherit; }
     if (!ok.length) return `<div class="chart-empty">还没有成功的余额记录。</div>`;
     const W = 720, H = 218, L = 56, R = 16, T = 16, B = 31;
     const vals = ok.map(s => Number(s.balance));
-    let lo = Math.min(...vals), hi = Math.max(...vals);
-    if (lo === hi) { const pad = Math.max(Math.abs(lo) * 0.05, 1); lo -= pad; hi += pad; } else { const pad = (hi - lo) * .12; lo -= pad; hi += pad; }
+    const dataMin = Math.min(...vals), dataMax = Math.max(...vals);
+    // Honest balance axis: zero-based for non-negative balances (no negative
+    // ticks from padding, no truncated drop). Only true negative history gets a negative axis.
+    let lo, hi;
+    if (dataMin >= 0) {
+      lo = 0;
+      hi = dataMax <= 0 ? 1 : dataMax * 1.06;
+    } else {
+      const span = Math.max(dataMax - dataMin, Math.abs(dataMin) * 0.1, 1);
+      const pad = span * 0.12;
+      lo = dataMin - pad;
+      hi = Math.max(dataMax, 0) + pad;
+    }
     const t0 = ok[0].ts, t1 = ok[ok.length - 1].ts;
+    const longSpan = (t1 - t0) > 20 * 3600;
+    const axisClock = ts => longSpan ? clock(ts) : timeHM(ts);
+    const axisFmt = v => Number(v).toLocaleString("en-US", { maximumFractionDigits: Math.abs(hi - lo) < 0.1 ? 4 : 2 });
     const x = t => t1 === t0 ? L + (W - L - R) / 2 : L + (t - t0) / (t1 - t0) * (W - L - R);
     const y = v => T + (hi - v) / (hi - lo || 1) * (H - T - B);
     let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="余额历史曲线">`;
@@ -937,7 +1060,7 @@ a { color: inherit; }
       const val = lo + (hi - lo) * (3 - i) / 3;
       const yy = y(val);
       out += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="rgba(148,170,205,.13)" stroke-width="1"/>`;
-      out += `<text x="${L - 8}" y="${yy + 3.5}" text-anchor="end" fill="#63758e" font-size="10">${esc(fmtNum(val))}</text>`;
+      out += `<text x="${L - 8}" y="${yy + 3.5}" text-anchor="end" fill="#63758e" font-size="10">${esc(axisFmt(val))}</text>`;
     }
     if (ok.length > 1) {
       const pts = ok.map(s => `${x(s.ts).toFixed(1)},${y(Number(s.balance)).toFixed(1)}`).join(" ");
@@ -950,8 +1073,8 @@ a { color: inherit; }
     } else {
       out += `<circle cx="${x(ok[0].ts)}" cy="${y(Number(ok[0].balance))}" r="4" fill="#3ddc97"/>`;
     }
-    out += `<text x="${L}" y="${H - 8}" fill="#63758e" font-size="10">${esc(clock(t0))}</text>`;
-    if (ok.length > 1) out += `<text x="${W - R}" y="${H - 8}" text-anchor="end" fill="#63758e" font-size="10">${esc(clock(t1))}</text>`;
+    out += `<text x="${L}" y="${H - 8}" fill="#63758e" font-size="10">${esc(axisClock(t0))}</text>`;
+    if (ok.length > 1) out += `<text x="${W - R}" y="${H - 8}" text-anchor="end" fill="#63758e" font-size="10">${esc(axisClock(t1))}</text>`;
     out += `</svg>`;
     return out;
   }
@@ -983,14 +1106,21 @@ a { color: inherit; }
     if (cons.spend != null) chips += `<span class="hist-chip">区间消耗<b>−${esc(val(cons.spend))}</b></span>`;
     if (cons.increase > 0) chips += `<span class="hist-chip">充值/增加（不计消耗）<b>+${esc(val(cons.increase))}</b></span>`;
     if (cons.avg_daily != null) chips += `<span class="hist-chip">按记录估算日均<b>−${esc(val(cons.avg_daily))}</b></span>`;
-    if (cons.observed_hours > 0) chips += `<span class="hist-chip">数据覆盖<b>${esc(fmtNum(cons.observed_hours))} 小时</b></span>`;
+    if (cons.observed_hours > 0) chips += `<span class="hist-chip">数据覆盖<b>${esc(observedText(cons.observed_hours))}</b></span>`;
+    const windowHours = { "24h": 24, "7d": 168, "30d": 720 }[data.range] || 24;
+    const obsH = Number(cons.observed_hours || 0);
+    let coverageHtml = "";
+    if (obsH <= 0) coverageHtml = `<div class="hist-coverage warn">该时间范围内还没有可用的历史覆盖。</div>`;
+    else if (obsH < windowHours * 0.98) coverageHtml = `<div class="hist-coverage warn">当前仅有约 ${esc(observedText(obsH))}历史；${esc(data.range_label || histRangeLabel[data.range] || "")}视图只展示已有记录（数据覆盖 ${esc(observedText(Math.min(obsH, windowHours)))} / ${windowHours} 小时）。</div>`;
+    else coverageHtml = `<div class="hist-coverage">数据覆盖约 ${esc(observedText(Math.min(obsH, windowHours)))}，已覆盖 ${esc(data.range_label || "")}窗口。</div>`;
     const table = recent.length ? `<div class="subhead" style="margin-top:4px;padding-top:13px"><h4>最近采集记录</h4><span>按时间倒序 · 最多 16 条</span></div>
       <table class="hist-table"><thead><tr><th>时间</th><th>余额</th><th>状态 / 错误</th></tr></thead><tbody>
-      ${recent.map(r => `<tr><td>${esc(clock(r.ts))}</td><td class="num">${r.ok && r.balance != null ? esc(val(r.balance)) : "—"}</td>
+      ${recent.map(r => `<tr><td>${esc(fullShort(r.ts))}</td><td class="num">${r.ok && r.balance != null ? esc(val(r.balance)) : "—"}</td>
         <td>${r.ok ? `<span class="ok">成功</span>` : `<span class="err-text">${esc(r.error || "读取失败")}</span>`}</td></tr>`).join("")}</tbody></table>` : "";
     const chart = samples.length ? `<div class="chart-card">${chartSvg(samples, unit)}</div>`
       : `<div class="chart-card"><div class="chart-empty">该时间范围内还没有成功的余额记录。</div></div>`;
     const body = `<div class="hist-ranges">${rangeBtns}<span class="range-note">${esc(sampled)} · 曲线仅显示成功点</span></div>
+      ${coverageHtml}
       <div class="hist-summary">${chips}</div>
       ${chart}
       ${table || `<p class="note">该时间范围内还没有采集记录。</p>`}`;
@@ -1052,59 +1182,100 @@ a { color: inherit; }
     }
     return `<div class="rate-change">${tag}${detail}<time>${esc(clock(c.ts))}</time></div>`;
   }
+  function rateGroupsFor(groups) {
+    const q = rateQuery.trim().toLowerCase();
+    const list = (groups || []).filter(g =>
+      !q || String(g.name || "").toLowerCase().includes(q) || String(g.platform || "").toLowerCase().includes(q)
+    );
+    const byName = (a, b) => String(a.name || "").localeCompare(String(b.name || ""), "zh-CN");
+    if (rateSort === "name") return list.slice().sort(byName);
+    const dir = rateSort === "desc" ? -1 : 1;
+    return list.slice().sort((a, b) => {
+      const an = a.ratio != null ? Number(a.ratio) : null;
+      const bn = b.ratio != null ? Number(b.ratio) : null;
+      if (an === null && bn === null) return byName(a, b);
+      if (an === null) return 1;
+      if (bn === null) return -1;
+      return an !== bn ? (an - bn) * dir : byName(a, b);
+    });
+  }
+  function renderRateResults() {
+    const box = $("#rate-results");
+    if (!box || !ratesData) return;
+    const stations = ratesData.stations || [];
+    if (!stations.length) {
+      box.innerHTML = `<p class="empty-note">还没有可读取分组倍率的外部站。</p>`;
+      return;
+    }
+    const q = rateQuery.trim().toLowerCase();
+    const blocks = [];
+    for (const s of stations) {
+      const sm = rateStatusOf(s);
+      const allGroups = s.groups || [];
+      const changes = s.changes || [];
+      const groups = rateGroupsFor(allGroups);
+      if (q && !groups.length) continue;
+      const numeric = allGroups.map(g => g.ratio != null ? Number(g.ratio) : null).filter(v => Number.isFinite(v));
+      const bits = [];
+      if (s.latest_ts != null) bits.push("最近尝试 " + clock(s.latest_ts));
+      if (s.last_ok_ts != null) bits.push("最近成功 " + clock(s.last_ok_ts));
+      bits.push(`${allGroups.length} 个分组${q ? " · 匹配 " + groups.length : ""}`);
+      if (numeric.length) bits.push(`倍率 ${fmtGroupRatio(Math.min(...numeric))}× – ${fmtGroupRatio(Math.max(...numeric))}×`);
+      const protocol = (s.adapter === "newapi" || s.adapter === "bearlab") ? "NewAPI 分组" : "Sub2API 分组";
+      let groupHtml = "";
+      if (!allGroups.length) {
+        groupHtml = `<p class="note" style="margin:8px 0 0">${s.latest_ok === false ? "首次读取失败，等待下次同步或手动刷新。" : "尚未建立分组基线，等待首次同步。"}</p>`;
+      } else if (!groups.length) {
+        groupHtml = `<p class="note" style="margin:8px 0 0">没有匹配「${esc(rateQuery.trim())}」的分组。</p>`;
+      } else {
+        const rows = groups.map(g => {
+          const numericRatio = g.ratio != null;
+          const shown = numericRatio ? "×" + fmtGroupRatio(g.ratio) : (g.ratio_text || "—");
+          return `<tr><td>${esc(g.name)}</td><td class="rate-num${numericRatio ? "" : " rate-auto"}">${esc(shown)}</td>
+            <td>${esc(g.platform || "—")}</td><td class="rate-desc">${esc(g.description || "")}</td></tr>`;
+        }).join("");
+        const open = q ? " open" : "";
+        groupHtml = `<details class="rate-groups"${open}><summary><span>${q ? "匹配的分组" : "查看分组倍率"} · ${groups.length} 个</span></summary>
+          <div class="rate-table-wrap"><table class="rate-table"><thead><tr><th>分组</th><th>倍率</th><th>平台</th><th>说明</th></tr></thead>
+          <tbody>${rows}</tbody></table></div></details>`;
+      }
+      const err = s.latest_ok === false && s.error
+        ? `<div class="rate-error">最近同步失败：${esc(s.error)}${allGroups.length ? "（下方仍显示上次成功基线）" : ""}</div>` : "";
+      const changesHtml = changes.length ? changes.map(rateChangeHtml).join("")
+        : `<div class="rate-empty">${s.last_ok_ts ? "暂无变化记录。" : "首次成功同步只建立基线，不会通知。"}</div>`;
+      const refreshBtn = s.rate_enabled
+        ? `<button class="mini-btn accent" type="button" data-rate-refresh="${s.id}">↻ 刷新该站</button>` : "";
+      const disabledNote = !s.rate_enabled
+        ? `<p class="note" style="margin:7px 0 0">自动倍率监控已关闭，可在「站点设置」重新开启。</p>` : "";
+      blocks.push(`<div class="rate-row" data-rate-station="${s.id}" style="--accent:#7cc4ff">
+        <div class="sr-head"><div class="sr-name"><span class="adot"></span>${esc(s.name)}<small>${esc(protocol)}</small></div>
+          <span class="pill ${sm[1]}">${esc(sm[0])}</span></div>
+        <div class="rate-meta">${esc(bits.join(" · "))} ${refreshBtn}</div>${disabledNote}${err}${groupHtml}
+        <div class="rate-changes"><p class="rate-changes-title">最近变化（最多展示 12 条）</p>${changesHtml}</div>
+      </div>`);
+    }
+    box.innerHTML = blocks.length ? blocks.join("")
+      : `<div class="empty-note">没有匹配「${esc(rateQuery.trim())}」的分组。</div>`;
+  }
   function renderRatesModal() {
     if (!ratesData) return;
-    const stations = ratesData.stations || [];
     const autoMin = Math.max(1, Math.round((ratesData.poll_seconds || 1800) / 60));
     let html = `<div class="rate-toolbar">
-      <p class="note">每 ${autoMin} 分钟自动只读各站分组接口；首次采集只建立基线、不通知，之后分组新增 / 移除 / 倍率变化会汇总推送到通知渠道。全程 GET，不调用模型、不消耗额度。</p>
-      <button class="btn ghost" type="button" data-rates-refresh>刷新全部倍率</button>
+      <p class="note">每 ${autoMin} 分钟只读各站分组；首次建基线不通知，之后倍率涨跌 / 分组新增移除会汇总推送。只读 GET，不调用模型、不消耗额度。</p>
+      <div class="rate-toolbar-actions"><button class="btn ghost" type="button" data-open-prices>去模型比价 →</button>
+        <button class="btn ghost" type="button" data-rates-refresh>刷新全部倍率</button></div>
     </div>`;
-    if (!stations.length) {
-      html += `<p class="empty-note">还没有支持倍率读取的外部站。NewAPI 系读取分组 ratio，Sub2API 系读取 rate_multiplier。</p>`;
-    } else {
-      html += stations.map((s, idx) => {
-        const sm = rateStatusOf(s), groups = s.groups || [], changes = s.changes || [];
-        const bits = [];
-        if (s.latest_ts != null) bits.push("最近尝试 " + clock(s.latest_ts));
-        if (s.last_ok_ts != null) bits.push("最近成功 " + clock(s.last_ok_ts));
-        bits.push(groups.length + " 个分组");
-        const protocol = s.adapter === "newapi" ? "NewAPI · /api/user/self/groups"
-          : s.adapter === "bearlab" ? "BearLab · NewAPI 分组"
-          : s.adapter === "tokenfree" ? "TokenFree · Sub2API 分组"
-          : "Sub2API · /api/v1/groups/available";
-        let groupHtml = "";
-        if (groups.length) {
-          const rows = groups.map(g => {
-            const numeric = g.ratio != null;
-            return `<tr><td>${esc(g.name)}</td><td class="rate-num${numeric ? "" : " rate-auto"}">${esc(g.ratio_text || "—")}</td>
-              <td>${esc(g.platform || "—")}</td><td class="rate-desc">${esc(g.description || "")}</td></tr>`;
-          }).join("");
-          const open = idx === 0 && groups.length <= 25 ? " open" : "";
-          groupHtml = `<details class="rate-groups"${open}><summary><span>查看分组倍率 · ${groups.length} 个</span></summary>
-            <div class="rate-table-wrap"><table class="rate-table"><thead><tr><th>分组</th><th>倍率</th><th>平台</th><th>说明</th></tr></thead>
-            <tbody>${rows}</tbody></table></div></details>`;
-        } else {
-          groupHtml = `<p class="note" style="margin:8px 0 0">${s.latest_ok === false ? "首次读取失败，等待下次同步或手动刷新。" : "尚未建立分组基线，等待首次同步。"}</p>`;
-        }
-        const err = s.latest_ok === false && s.error
-          ? `<div class="rate-error">最近同步失败：${esc(s.error)}${groups.length ? "（下方仍显示上次成功基线）" : ""}</div>` : "";
-        const changesHtml = changes.length ? changes.map(rateChangeHtml).join("")
-          : `<div class="rate-empty">${s.last_ok_ts ? "暂无变化记录。" : "首次成功同步只建立基线，不会通知。"}</div>`;
-        const refreshBtn = s.rate_enabled
-          ? `<button class="mini-btn accent" type="button" data-rate-refresh="${s.id}">↻ 刷新该站</button>` : "";
-        const disabledNote = !s.rate_enabled
-          ? `<p class="note" style="margin:7px 0 0">自动倍率监控已关闭，可在「站点设置」重新开启。</p>` : "";
-        return `<div class="rate-row" data-rate-station="${s.id}" style="--accent:#7cc4ff">
-          <div class="sr-head"><div class="sr-name"><span class="adot"></span>${esc(s.name)}<small>${esc(protocol)}</small></div>
-            <span class="pill ${sm[1]}">${esc(sm[0])}</span></div>
-          <div class="rate-meta">${esc(bits.join(" · "))} ${refreshBtn}</div>${disabledNote}${err}${groupHtml}
-          <div class="rate-changes"><p class="rate-changes-title">最近变化（最多展示 12 条）</p>${changesHtml}</div>
-        </div>`;
-      }).join("");
-    }
-    openModal("倍率监控", "只读读取各站分组倍率并对比变化；Sub2API 读 rate_multiplier，NewAPI 读 ratio。", html,
+    html += `<div class="rate-controls"><input class="input" id="rate-search" type="search" placeholder="搜索分组名 / 平台，例如 claude、kiro" value="${esc(rateQuery)}" autocomplete="off" spellcheck="false">
+      <select class="input" id="rate-sort" aria-label="分组排序">
+        <option value="asc" ${rateSort === "asc" ? "selected" : ""}>倍率：低 → 高</option>
+        <option value="desc" ${rateSort === "desc" ? "selected" : ""}>倍率：高 → 低</option>
+        <option value="name" ${rateSort === "name" ? "selected" : ""}>分组名称</option>
+      </select></div>
+      <p class="note rate-hint">分组倍率只反映该分组相对自身基准的折扣，跨站比较同一模型请用「模型比价」。</p>
+      <div id="rate-results"></div>`;
+    openModal("分组倍率监控", "查看各站分组折扣与变更；要看同一模型的实际有效价，请点「去模型比价」。", html,
       `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
+    renderRateResults();
   }
   async function reloadRates(silent = false) {
     try {
@@ -1119,6 +1290,8 @@ a { color: inherit; }
   }
   async function openRates() {
     ratesData = null;
+    rateQuery = "";
+    rateSort = "asc";
     openModal("倍率监控", "正在读取各站分组倍率…",
       `<div class="rate-empty">加载中…</div>`, `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
     await reloadRates(true);
@@ -1176,6 +1349,12 @@ a { color: inherit; }
     if (metric === "cache90") return (o.input != null && o.cache_read != null) ? 0.1 * Number(o.input) + 0.9 * Number(o.cache_read) : null;
     return o.input != null ? Number(o.input) : null;
   }
+  function normalizeModelKey(name) {
+    return String(name || "").trim().toLowerCase()
+      .replace(/_/g, "-").replace(/\s+/g, "-")
+      .replace(/(\d)\.(?=\d)/g, "$1-")
+      .replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+  }
   function excludedText(ex) {
     return Object.keys(ex || {}).filter(k => ex[k]).map(k => `${priceExcludedLabels[k] || k} ${ex[k]}`).join(" · ");
   }
@@ -1209,17 +1388,20 @@ a { color: inherit; }
     for (const o of all) {
       const val = priceMetricValue(o, priceMetric);
       if (val == null) continue;
-      const key = String(o.model || "").toLowerCase();
+      const key = o.model_key || normalizeModelKey(o.model);
       if (!key) continue;
       let g = groups.get(key);
-      if (!g) { g = { key, model: o.model, platforms: new Set(), offers: [] }; groups.set(key, g); }
+      if (!g) { g = { key, model: o.model, rawNames: new Set(), platforms: new Set(), offers: [] }; groups.set(key, g); }
+      g.rawNames.add(String(o.model || ""));
       if (o.platform) g.platforms.add(o.platform);
       g.offers.push(Object.assign({}, o, { _metric: val }));
       eligibleOffers++;
     }
     const q = priceQuery.trim().toLowerCase();
+    const qKey = normalizeModelKey(priceQuery);
     let models = Array.from(groups.values()).filter(g =>
-      !q || g.model.toLowerCase().includes(q) || Array.from(g.platforms).some(p => String(p).toLowerCase().includes(q))
+      !q || g.key.includes(qKey) || Array.from(g.rawNames).some(n => n.toLowerCase().includes(q))
+      || Array.from(g.platforms).some(p => String(p).toLowerCase().includes(q))
     );
     models.sort((a, b) => Math.min(...a.offers.map(x => x._metric)) - Math.min(...b.offers.map(x => x._metric)));
     const totalModels = models.length;
@@ -1234,6 +1416,7 @@ a { color: inherit; }
     const note = `当前共 ${totalModels} 个模型、${eligibleOffers} 条符合口径的报价${q ? "（匹配搜索）" : ""}；显示 ${shown.length} 个${totalModels > shown.length ? "，可输入模型名缩小范围" : ""}。`;
     const cards = shown.map(g => {
       const platforms = Array.from(g.platforms);
+      const aliases = Array.from(g.rawNames);
       const offers = g.offers.slice().sort((a, b) =>
         a._metric - b._metric || String(a.station_name).localeCompare(String(b.station_name)) || String(a.group).localeCompare(String(b.group))
       );
@@ -1254,7 +1437,7 @@ a { color: inherit; }
       }).join("");
       return `<div class="price-model" data-model="${esc(g.key)}">
         <div class="price-model-head">
-          <div><h4>${esc(g.model)}</h4><div class="pm-sub">${esc(platforms.join(" / ") || "平台未标注")} · ${offers.length} 条报价</div></div>
+          <div><h4>${esc(g.model)}</h4><div class="pm-sub">${esc(platforms.join(" / ") || "平台未标注")} · ${offers.length} 条报价${aliases.length > 1 ? ` · 原始名 ${esc(aliases.join(" / "))}` : ""}</div></div>
           <div class="price-best">最低${priceMetric === "mixed" ? "组合价" : priceMetric === "cache90" ? "缓存输入价" : priceMetric === "output" ? "输出价" : "输入价"} <b>${esc(fmtPrice(best._metric))}</b><small>${esc(best.station_name)} · ${esc(best.group)}</small></div>
         </div>
         <div class="price-table-wrap"><table class="price-table">
@@ -1275,6 +1458,9 @@ a { color: inherit; }
       return `<span class="price-station" title="${esc(title || meta)}"><span class="pill ${cls}">${esc(s.name)}</span><small>${esc(status)} · ${esc(meta)}</small></span>`;
     }).join("");
     const missing = stations.filter(s => s.latest_status === "unavailable" && s.enabled && s.rate_enabled).map(s => s.name);
+    const exclRows = stations.filter(s => s.latest_status === "ok" && Object.keys(s.excluded || {}).length)
+      .map(s => `<div class="price-excl-row"><b>${esc(s.name)}</b>：${esc(excludedText(s.excluded))}</div>`).join("");
+    const exclusions = exclRows ? `<div class="price-exclusions"><div class="price-excl-title">未纳入标准 token 报价的模型及原因</div>${exclRows}</div>` : "";
     const options = Object.keys(priceMetricLabels).map(k =>
       `<option value="${k}" ${priceMetric === k ? "selected" : ""}>${esc(priceMetricLabels[k])}</option>`
     ).join("");
@@ -1284,6 +1470,7 @@ a { color: inherit; }
       </div>
       <div class="price-coverage">${coverage || `<span class="note">还没有外部站</span>`}</div>
       ${missing.length ? `<p class="note price-warning">未纳入自动比价：${esc(missing.join("、"))}（站点未开启 Model Plaza，只能看到分组倍率）。</p>` : ""}
+      ${exclusions}
       <div class="price-controls">
         <input class="input" id="price-search" type="search" placeholder="搜索模型名 / 平台，例如 claude、gpt、gemini" value="${esc(priceQuery)}" autocomplete="off" spellcheck="false">
         <select class="input" id="price-metric" aria-label="比价口径">${options}</select>
@@ -1306,6 +1493,8 @@ a { color: inherit; }
   }
   async function openPrices() {
     pricesData = null;
+    priceQuery = "";
+    priceMetric = "input";
     openModal("模型有效价", "正在读取各站模型报价…", `<div class="empty-note">加载中…</div>`,
       `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
     await reloadPrices(true);
@@ -1718,9 +1907,16 @@ a { color: inherit; }
       else if (act === "history") openHistory(sid);
       else if (act === "settings") openSettings(sid);
       else if (act === "enable") enableStation(sid);
+      else if (act === "default-floor") applyDefaultFloor(sid);
     });
   }
   $("#modal-body").addEventListener("click", (e) => {
+    const pick = e.target.closest("[data-setting-open]");
+    if (pick) { openSettings(Number(pick.dataset.settingOpen)); return; }
+    if (e.target.closest("[data-settings-back]")) { openSettings(); return; }
+    const settingsFloor = e.target.closest("[data-settings-default-floor]");
+    if (settingsFloor) { applyDefaultFloor(Number(settingsFloor.dataset.settingsDefaultFloor), true); return; }
+    if (e.target.closest("[data-open-prices]")) { openPrices(); return; }
     const save = e.target.closest("[data-save]");
     if (save) { saveStation(Number(save.dataset.save)); return; }
     const del = e.target.closest("[data-delete-station]");
@@ -1755,9 +1951,12 @@ a { color: inherit; }
     if (e.target.id === "add-adapter") syncAddAdapterFields();
     else if (e.target.id === "alert-kind") syncAlertKindFields();
     else if (e.target.id === "price-metric") { priceMetric = e.target.value || "input"; renderPriceResults(); }
+    else if (e.target.id === "rate-sort") { rateSort = e.target.value || "asc"; renderRateResults(); }
   });
   $("#modal-body").addEventListener("input", (e) => {
     if (e.target.id === "price-search") { priceQuery = e.target.value || ""; renderPriceResults(); }
+    else if (e.target.id === "rate-search") { rateQuery = e.target.value || ""; renderRateResults(); }
+    else if (e.target.id === "settings-search") { settingsQuery = e.target.value || ""; renderSettingsPickList(); }
   });
   $("#modal-foot").addEventListener("click", (e) => {
     const csvBtn = e.target.closest("[data-history-csv]");
