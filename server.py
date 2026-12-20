@@ -44,6 +44,7 @@ ALERT_MAX_ATTEMPTS = 3
 ALERT_RETRY_BASE_SECONDS = max(0.0, float(os.environ.get("RELAY_RADAR_ALERT_RETRY_BASE_SECONDS", "0.5")))
 EXTERNAL_HTTP_ATTEMPTS = max(1, int(os.environ.get("RELAY_RADAR_NET_RETRIES", "3")))
 EXTERNAL_HTTP_BACKOFF_SECONDS = max(0.0, float(os.environ.get("RELAY_RADAR_NET_RETRY_BASE", "0.8")))
+HEALTH_FAIL_THRESHOLD = max(1, int(os.environ.get("RELAY_RADAR_HEALTH_FAIL_THRESHOLD", "2")))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
 REFRESH_LOCK = threading.Lock()
@@ -115,10 +116,11 @@ CREATE TABLE IF NOT EXISTS alert_channels (
 CREATE TABLE IF NOT EXISTS alert_state (
   station_id INTEGER NOT NULL,
   channel_id INTEGER NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'balance',
   state TEXT NOT NULL DEFAULT 'ok',
   last_notified_at INTEGER,
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY (station_id, channel_id)
+  PRIMARY KEY (station_id, channel_id, scope)
 );
 CREATE TABLE IF NOT EXISTS alert_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,6 +182,31 @@ def init_db() -> None:
         ",".join("?" for _ in BUILTIN_ADAPTERS),
         tuple(sorted(BUILTIN_ADAPTERS)),
     )
+    # v0.2 alert_state had one state per (station, channel) for balance alerts.
+    # v0.3 adds independent health/collection states, keyed by scope.
+    ast_cols = [r[1] for r in conn.execute("PRAGMA table_info(alert_state)").fetchall()]
+    if ast_cols and "scope" not in ast_cols:
+        conn.executescript(
+            """
+            BEGIN;
+            ALTER TABLE alert_state RENAME TO alert_state_legacy;
+            CREATE TABLE alert_state (
+              station_id INTEGER NOT NULL,
+              channel_id INTEGER NOT NULL,
+              scope TEXT NOT NULL DEFAULT 'balance',
+              state TEXT NOT NULL DEFAULT 'ok',
+              last_notified_at INTEGER,
+              updated_at INTEGER NOT NULL,
+              PRIMARY KEY (station_id, channel_id, scope)
+            );
+            INSERT INTO alert_state(station_id,channel_id,scope,state,last_notified_at,updated_at)
+            SELECT station_id,channel_id,'balance',state,last_notified_at,updated_at
+            FROM alert_state_legacy;
+            DROP TABLE alert_state_legacy;
+            COMMIT;
+            """
+        )
+        conn.commit()
     now = int(time.time())
     for adapter, module, name, base_url, unit, sort in SEEDS:
         exists = conn.execute(
@@ -661,6 +688,9 @@ EVENT_LABELS = {
     "low_enter": "首次低余额",
     "low_remind": "持续低余额提醒",
     "recovered": "余额恢复",
+    "auth_failed": "令牌失效",
+    "collect_failed": "读取失败",
+    "collect_recovered": "读取恢复",
     "test": "测试",
 }
 
@@ -813,7 +843,7 @@ def process_alert_event(ev: dict) -> None:
         now = int(time.time())
         for ch in channels:
             row = conn.execute(
-                "SELECT state,last_notified_at FROM alert_state WHERE station_id=? AND channel_id=?",
+                "SELECT state,last_notified_at FROM alert_state WHERE station_id=? AND channel_id=? AND scope='balance'",
                 (station_id, ch["id"]),
             ).fetchone()
             state = row["state"] if row else "ok"
@@ -855,11 +885,152 @@ def process_alert_event(ev: dict) -> None:
                 new_state = "low"
                 new_last = now if ok else last
             conn.execute(
-                "INSERT INTO alert_state(station_id,channel_id,state,last_notified_at,updated_at)"
-                " VALUES(?,?,?,?,?) ON CONFLICT(station_id,channel_id) DO UPDATE SET"
+                "INSERT INTO alert_state(station_id,channel_id,scope,state,last_notified_at,updated_at)"
+                " VALUES(?,?,'balance',?,?,?) ON CONFLICT(station_id,channel_id,scope) DO UPDATE SET"
                 " state=excluded.state,last_notified_at=excluded.last_notified_at,updated_at=excluded.updated_at",
                 (station_id, ch["id"], new_state, new_last, now),
             )
+            conn.commit()
+    finally:
+        conn.close()
+
+
+def _consecutive_failures(conn, station_id: int, limit: int = 50) -> int:
+    rows = conn.execute(
+        "SELECT ok FROM samples WHERE station_id=? ORDER BY id DESC LIMIT ?", (station_id, limit)
+    ).fetchall()
+    n = 0
+    for r in rows:
+        if r["ok"]:
+            break
+        n += 1
+    return n
+
+
+def _upsert_alert_state(conn, station_id: int, channel_id: int, scope: str, state: str,
+                        last_notified_at, now: int) -> None:
+    conn.execute(
+        "INSERT INTO alert_state(station_id,channel_id,scope,state,last_notified_at,updated_at)"
+        " VALUES(?,?,?,?,?,?) ON CONFLICT(station_id,channel_id,scope) DO UPDATE SET"
+        " state=excluded.state,last_notified_at=excluded.last_notified_at,updated_at=excluded.updated_at",
+        (station_id, channel_id, scope, state, last_notified_at, now),
+    )
+
+
+def build_health_alert(action: str, station, error: str, consecutive: int,
+                       balance=None, prev_error: str = "", ts: int | None = None) -> tuple[str, str]:
+    name = station["name"]
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts or int(time.time())))
+    if action == "auth_failed":
+        title = "令牌失效 · " + name
+        body = "%s 的登录令牌已失效或权限不足，无法读取余额。\n错误：%s\n请到 Relay Radar → 站点设置重新填写 Token。\n时间：%s" % (
+            name, error or "登录已失效或 Token 无效", when)
+    elif action == "collect_failed":
+        title = "读取失败 · " + name
+        minutes = max(1, ALERT_COOLDOWN_SECONDS // 60)
+        body = "%s 的余额采集已连续 %d 次失败。\n最近错误：%s\n系统会继续重试，并每 %d 分钟最多提醒一次。\n时间：%s" % (
+            name, consecutive, error or "未知错误", minutes, when)
+    else:
+        title = "读取恢复 · " + name
+        cur = fmt_balance(balance, station["unit"]) if balance is not None else "—"
+        body = "%s 的余额采集已恢复正常。\n当前余额：%s\n上次错误：%s\n时间：%s" % (
+            name, cur, (prev_error or "—")[:220], when)
+    return title, body
+
+
+def process_health_event(ev: dict) -> None:
+    """Handle collection failure/auth-expiry/recovery notifications separately from balance alerts."""
+    try:
+        station_id = int(ev["station_id"])
+        healthy = bool(ev.get("ok"))
+        ts = int(ev.get("ts") or time.time())
+        error = str(ev.get("error") or "")
+        error_kind = str(ev.get("error_kind") or "")
+        balance = float(ev["balance"]) if ev.get("balance") is not None else None
+    except Exception:
+        return
+    conn = db()
+    try:
+        st = station_by_id(conn, station_id)
+        if st is None or not st["enabled"]:
+            conn.execute("DELETE FROM alert_state WHERE station_id=? AND scope='health'", (station_id,))
+            conn.commit()
+            return
+        channels = conn.execute("SELECT * FROM alert_channels WHERE enabled=1 ORDER BY id").fetchall()
+        if not channels:
+            return
+        now = int(time.time())
+        if healthy:
+            prev_row = conn.execute(
+                "SELECT error FROM samples WHERE station_id=? AND ok=0 ORDER BY id DESC LIMIT 1",
+                (station_id,),
+            ).fetchone()
+            prev_error = prev_row["error"] if prev_row and prev_row["error"] else ""
+            for ch in channels:
+                row = conn.execute(
+                    "SELECT state,last_notified_at FROM alert_state WHERE station_id=? AND channel_id=? AND scope='health'",
+                    (station_id, ch["id"]),
+                ).fetchone()
+                if not row or row["state"] == "ok":
+                    continue
+                title, body = build_health_alert("collect_recovered", st, "", 0, balance, prev_error, ts)
+                station_payload = {"id": st["id"], "name": st["name"], "adapter": st["adapter"], "unit": st["unit"]}
+                if balance is not None:
+                    station_payload["balance"] = balance
+                    station_payload["balance_display"] = fmt_balance(balance, st["unit"])
+                if prev_error:
+                    station_payload["error"] = prev_error[:300]
+                payload = {
+                    "event": "collect_recovered", "event_label": EVENT_LABELS["collect_recovered"],
+                    "title": title, "message": body, "station": station_payload,
+                    "previous_error": prev_error[:300] or None, "timestamp": ts,
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+                    "source": "relay-radar",
+                }
+                ok, attempts, err = deliver_alert(ch, title, body, payload)
+                _record_alert_log(ch, "collect_recovered", st, title, ok, attempts, err, ts=now)
+                print("[alert] health %s %s %s attempts=%s%s" % (
+                    ch["kind"], ch["name"], "ok" if ok else "FAILED", attempts,
+                    (" error=" + (err or "")) if not ok else ""), flush=True)
+                if ok:
+                    _upsert_alert_state(conn, station_id, ch["id"], "health", "ok", now, now)
+                    conn.commit()
+            return
+
+        consecutive = _consecutive_failures(conn, station_id)
+        action = "auth_failed" if error_kind == "auth" else "collect_failed"
+        if error_kind != "auth" and consecutive < HEALTH_FAIL_THRESHOLD:
+            return
+        for ch in channels:
+            row = conn.execute(
+                "SELECT state,last_notified_at FROM alert_state WHERE station_id=? AND channel_id=? AND scope='health'",
+                (station_id, ch["id"]),
+            ).fetchone()
+            state = row["state"] if row else "ok"
+            last = row["last_notified_at"] if row else None
+            if state == action:
+                if last is not None and (now - last) < ALERT_COOLDOWN_SECONDS:
+                    continue
+            title, body = build_health_alert(action, st, error, consecutive, None, "", ts)
+            payload = {
+                "event": action, "event_label": EVENT_LABELS.get(action, action),
+                "title": title, "message": body,
+                "station": {
+                    "id": st["id"], "name": st["name"], "adapter": st["adapter"],
+                    "unit": st["unit"], "error": error[:300] if error else None,
+                    "error_kind": error_kind, "consecutive_failures": consecutive,
+                },
+                "error": error[:300] if error else None, "error_kind": error_kind,
+                "consecutive_failures": consecutive, "timestamp": ts,
+                "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+                "source": "relay-radar",
+            }
+            ok, attempts, err = deliver_alert(ch, title, body, payload)
+            _record_alert_log(ch, action, st, title, ok, attempts, err, ts=now)
+            print("[alert] health %s %s %s attempts=%s%s" % (
+                ch["kind"], ch["name"], "ok" if ok else "FAILED", attempts,
+                (" error=" + (err or "")) if not ok else ""), flush=True)
+            _upsert_alert_state(conn, station_id, ch["id"], "health", action, now if ok else last, now)
             conn.commit()
     finally:
         conn.close()
@@ -872,7 +1043,10 @@ def alert_worker() -> None:
         except queue.Empty:
             continue
         try:
-            process_alert_event(ev)
+            if ev.get("type") == "health":
+                process_health_event(ev)
+            else:
+                process_alert_event(ev)
         except Exception as e:
             print("[alert] worker error: %s: %s" % (type(e).__name__, str(e)[:160]), flush=True)
         finally:
@@ -986,7 +1160,7 @@ def alerts_payload() -> dict:
         })
     conn.close()
     return {"channels": channels, "logs": logs, "cooldown_seconds": ALERT_COOLDOWN_SECONDS,
-            "max_attempts": ALERT_MAX_ATTEMPTS}
+            "max_attempts": ALERT_MAX_ATTEMPTS, "health_fail_threshold": HEALTH_FAIL_THRESHOLD}
 
 
 def _store_sample(station_id: int, ok: bool, balance=None, detail=None, error=None, error_kind=None) -> int:
@@ -1023,7 +1197,9 @@ def refresh_station(station_id: int) -> bool:
         return False
     fn = COLLECTORS.get(adapter)
     if not fn:
-        _store_sample(station_id, False, error="未知适配器", error_kind="local")
+        ts = _store_sample(station_id, False, error="未知适配器", error_kind="local")
+        ALERT_QUEUE.put({"type": "health", "station_id": station_id, "ok": False,
+                         "error": "未知适配器", "error_kind": "local", "ts": ts})
         return False
     try:
         result = fn(st)
@@ -1041,15 +1217,22 @@ def refresh_station(station_id: int) -> bool:
             conn.close()
         print("[collect] %s ok balance=%s" % (adapter, balance), flush=True)
         # Notifications are delivered asynchronously so manual refresh stays fast.
-        ALERT_QUEUE.put({"station_id": station_id, "balance": float(balance), "ts": ts})
+        ALERT_QUEUE.put({"type": "balance", "station_id": station_id, "balance": float(balance), "ts": ts})
+        ALERT_QUEUE.put({"type": "health", "station_id": station_id, "ok": True,
+                         "balance": float(balance), "ts": ts})
         return True
     except AdapterError as e:
-        _store_sample(station_id, False, error=str(e), error_kind=e.kind)
+        ts = _store_sample(station_id, False, error=str(e), error_kind=e.kind)
+        ALERT_QUEUE.put({"type": "health", "station_id": station_id, "ok": False,
+                         "error": str(e), "error_kind": e.kind, "ts": ts})
         print("[collect] %s FAILED (%s): %s" % (adapter, e.kind, e), flush=True)
         return False
     except Exception as e:
         # Never include the token or arbitrary body in the stored error.
-        _store_sample(station_id, False, error="内部采集错误：%s" % type(e).__name__, error_kind="local")
+        msg = "内部采集错误：%s" % type(e).__name__
+        ts = _store_sample(station_id, False, error=msg, error_kind="local")
+        ALERT_QUEUE.put({"type": "health", "station_id": station_id, "ok": False,
+                         "error": msg, "error_kind": "local", "ts": ts})
         print("[collect] %s unexpected %s: %s" % (adapter, type(e).__name__, str(e)[:160]), flush=True)
         return False
 

@@ -390,7 +390,10 @@ a { color: inherit; }
     newapi: "#ffd166", sub2api: "#6ee7ff",
   };
   const alertKindLabel = { bark: "Bark", telegram: "Telegram", webhook: "Webhook" };
-  const alertEventLabel = { low_enter: "首次低余额", low_remind: "持续低余额", recovered: "余额恢复", test: "测试" };
+  const alertEventLabel = {
+    low_enter: "首次低余额", low_remind: "持续低余额", recovered: "余额恢复", test: "测试",
+    auth_failed: "令牌失效", collect_failed: "读取失败", collect_recovered: "读取恢复",
+  };
 
   function clearSession() {
     session = "";
@@ -891,12 +894,13 @@ a { color: inherit; }
     const showForm = alertAdding || editing;
     const cooldownMin = Math.max(1, Math.round((alertsData.cooldown_seconds || 0) / 60));
     let html = `<div class="alert-rule">
-      <span class="rule-chip">触发：余额 ≤ 站点提醒线</span>
-      <span class="rule-chip">持续偏低：每 ${cooldownMin} 分钟最多提醒一次</span>
-      <span class="rule-chip">恢复：通知一次</span>
+      <span class="rule-chip">余额 ≤ 提醒线：首次提醒，持续偏低每 ${cooldownMin} 分钟冷却</span>
+      <span class="rule-chip">令牌失效：立即通知</span>
+      <span class="rule-chip">读取失败：连续 ${alertsData.health_fail_threshold || 2} 次后通知</span>
+      <span class="rule-chip">恢复正常：通知一次</span>
       <span class="rule-chip">失败重试：${alertsData.max_attempts || 3} 次（退避）</span>
     </div>
-    <p class="note">提醒线在「站点设置」或「新增站点」里设置；通知在余额采集成功后异步发送，不拖慢刷新。密钥只保存在后端，不会回显。</p>`;
+    <p class="note">余额提醒线在「站点设置」或「新增站点」里设置；余额、读取失败和令牌失效的状态互相独立，均在采集完成后异步发送，不拖慢刷新。密钥只保存在后端，不会回显。</p>`;
     if (showForm) {
       const isEdit = !!editing;
       const kind = isEdit ? editing.kind : "bark";

@@ -15,7 +15,8 @@
 - **自定义管理**：顶部「新增站点」可填地址/Token，先「测试连接」再保存；支持暂停监控、启用、删除自定义站点
 - **通知中心**：
   - 渠道：Bark、Telegram、Webhook
-  - 低余额首次提醒、持续偏低冷却提醒（默认 60 分钟）、余额恢复提醒
+  - 余额：低余额首次提醒、持续偏低冷却提醒（默认 60 分钟）、余额恢复提醒
+  - 采集健康：令牌失效（401/403）立即通知；网络/解析等读取失败连续 2 次后通知；恢复正常通知一次；持续失败按冷却时间再提醒
   - 失败重试 3 次（指数退避），发送日志（最近 2000 条），每个渠道可测试发送
   - Telegram 支持自动检测 Chat ID（`getMe` + `getUpdates`）
 - **历史曲线**：每次采集留快照，卡片「历史」查看趋势图和最近记录
@@ -85,6 +86,7 @@ sudo systemctl enable --now relay-radar
 | `RELAY_RADAR_NET_RETRY_BASE` | `0.8` | 外部请求重试退避基数（秒） |
 | `RELAY_RADAR_ALERT_COOLDOWN_SECONDS` | `3600` | 持续低余额重复提醒冷却 |
 | `RELAY_RADAR_ALERT_RETRY_BASE_SECONDS` | `0.5` | 通知发送失败重试退避基数（秒） |
+| `RELAY_RADAR_HEALTH_FAIL_THRESHOLD` | `2` | 非鉴权类读取失败连续多少次后通知 |
 | `RELAY_RADAR_WB_CONFIG` | `/opt/workbuddy2api-panel/config.json` | WorkBuddy2API 配置文件（读取其中 `api_key`） |
 | `RELAY_RADAR_WB_URL` | `http://127.0.0.1:7863` | WorkBuddy2API 网关地址 |
 | `RELAY_RADAR_QODER_ACCOUNTS` | `/opt/qoder2api-hub/accounts` | Qoder2API 账号 JSON 目录（读取 `credits`） |
@@ -162,12 +164,19 @@ pwsh scripts/build-helper.ps1      # Windows PowerShell
 
 ## 已知限制 / Roadmap
 
-- [ ] 读取失败/令牌过期推送通知（当前只在卡片标红）
 - [ ] 历史曲线 24h / 7d / 30d 切换与 90 天数据保留
 - [ ] 采集失败退避（当前每 5 分钟轮询）
 - [ ] NewAPI / Sub2API 分组倍率监控与异动提醒
 - [ ] Token / 通知凭据主密钥加密与密钥轮换
 - [ ] 多用户与角色权限
+
+## 测试
+
+健康告警/状态迁移可以用内置测试脚本验证（不需要网络或真实通知渠道）：
+
+```bash
+python3 tests/test_health_alerts.py
+```
 
 ## License
 
