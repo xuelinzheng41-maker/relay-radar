@@ -741,6 +741,8 @@ a { color: inherit; }
       const sm = statusMeta[s.status] || ["未知", "error"];
       const acc = accentOf[s.adapter] || "#7cc4ff";
       let form = `<div class="form-grid">
+        <div class="form-item full"><label for="name-${s.id}">站点显示名称</label>
+          <input class="input" id="name-${s.id}" type="text" maxlength="40" value="${esc(s.name)}" placeholder="站点名称" autocomplete="off"></div>
         <div class="form-item"><label for="thr-${s.id}">低余额金额线（可选）</label>
           <input class="input" id="thr-${s.id}" type="number" step="any" placeholder="不设提醒" value="${s.low_threshold != null ? esc(s.low_threshold) : ""}"></div>
         <div class="form-item"><label for="days-${s.id}">预计可用天数线（可选）</label>
@@ -796,6 +798,8 @@ a { color: inherit; }
     if (!row) return;
     const btn = $(`[data-save="${id}"]`, row);
     const st = state.stations.find(s => s.id === id);
+    const nameRaw = ($(`#name-${id}`, row)?.value || "").trim();
+    if (!nameRaw || nameRaw.length > 40) { showToast("站点名称需为 1-40 个字符", true); return; }
     const thrRaw = $(`#thr-${id}`, row).value.trim();
     const daysRaw = $(`#days-${id}`, row).value.trim();
     const unit = $(`#unit-${id}`, row).value.trim();
@@ -803,7 +807,7 @@ a { color: inherit; }
     const enabled = enabledEl ? enabledEl.checked : true;
     const spikeEl = $(`#spike-${id}`, row);
     const spike_enabled = spikeEl ? spikeEl.checked : true;
-    const body = { low_threshold: thrRaw === "" ? null : Number(thrRaw), days_threshold: daysRaw === "" ? null : Number(daysRaw), unit, enabled, spike_enabled };
+    const body = { name: nameRaw, low_threshold: thrRaw === "" ? null : Number(thrRaw), days_threshold: daysRaw === "" ? null : Number(daysRaw), unit, enabled, spike_enabled };
     const rateEl = $(`#rate-${id}`, row);
     if (rateEl) body.rate_enabled = rateEl.checked;
     if (st.module === "external") {
@@ -824,12 +828,27 @@ a { color: inherit; }
     btn.disabled = true; btn.textContent = "保存中…";
     try {
       await api("/api/stations/" + id, { method: "POST", body });
-      const data = enabled
-        ? await api("/api/refresh", { method: "POST", body: { id } })
-        : await api("/api/overview");
+      let data;
+      let refreshBusy = false;
+      if (enabled) {
+        try {
+          data = await api("/api/refresh", { method: "POST", body: { id } });
+        } catch (refreshErr) {
+          if (String(refreshErr.message || "").includes("刷新正在进行")) {
+            refreshBusy = true;
+            data = await api("/api/overview");
+          } else {
+            throw refreshErr;
+          }
+        }
+      } else {
+        data = await api("/api/overview");
+      }
       state = data; renderOverview(); closeModal();
       const target = state.stations.find(s => s.id === id);
-      if (!enabled) {
+      if (refreshBusy && enabled) {
+        showToast((target ? target.name : "站点") + " 已保存；后台刷新进行中，稍后自动更新");
+      } else if (!enabled) {
         showToast((target ? target.name : "站点") + " 已保存，监控已暂停");
       } else if (target && ["error", "auth"].includes(target.status)) {
         openSettings(id); // let them see the error and adjust token

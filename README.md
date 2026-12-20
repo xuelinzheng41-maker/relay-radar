@@ -16,7 +16,7 @@
   - `newapi`：`/api/user/self` 的 `quota`，按 `/api/status` 的 `quota_per_unit` + `quota_display_type`（CNY / USD / CUSTOM / TOKENS）换算
   - `sub2api`：`/api/v1/auth/me` 的 `balance`，支持 `refresh_token` 自动续期
   - NewAPI 凭据同时支持 Bearer access_token 与 `{"cookie":"...","user_id":"..."}`（Cookie + `New-Api-User`）
-- **自定义管理**：顶部「新增站点」可填地址/Token，先「测试连接」再保存；支持暂停监控、启用、删除自定义站点
+- **自定义管理**：顶部「新增站点」可填地址/Token，先「测试连接」再保存；「站点设置」可直接修改站点显示名称（保留站点 ID、Token、阈值、历史与告警/比价状态，无需删除重建）；支持暂停监控、启用、删除自定义站点
 - **通知中心**：
   - 渠道：Bark、Telegram、Webhook
   - 余额：金额 ≤ 阈值 **或** 预计可用天数 < 阈值；首次提醒、持续触发冷却提醒（默认 60 分钟）、恢复提醒。天数规则需足够历史（默认 ≥2h 且≥3 点）；金额线可作为兜底
@@ -215,6 +215,7 @@ python3 tests/test_consumption.py
 python3 tests/test_spike.py
 python3 tests/test_rates.py
 python3 tests/test_prices.py
+python3 tests/test_station_rename.py
 ```
 
 ## License
