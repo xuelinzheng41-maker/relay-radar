@@ -121,7 +121,9 @@ def main():
     # --- overview reports low by forecasted days even without an amount threshold ---
     ov = server.overview_payload()
     st_view = next(x for x in ov["stations"] if x["id"] == sid)
-    assert st_view["status"] == "low" and st_view["days_threshold"] == 3.0, st_view
+    assert st_view["status"] == "ok" and st_view["read_status"] == "ok", st_view
+    assert st_view["health"] == "triggered" and st_view["days_threshold"] == 3.0, st_view
+    assert st_view["notify_active"] is True and st_view["rule_warning"] == "未设金额线 · 当前仅按可用天数提醒", st_view
     assert st_view["consumption"]["forecast"]["days_remaining"] < 3, st_view["consumption"]
     assert st_view["consumption"]["today"]["spend"] > 0 or st_view["consumption"]["today"]["covered_from"] is None
     print("PASS overview marks forecast low-by-days; consumption included")

@@ -97,7 +97,7 @@ a { color: inherit; }
 .login-foot { margin: 20px 0 0; color: var(--faint); font-size: 12px; text-align: center; }
 
 /* ---------- topbar ---------- */
-.topbar { min-height: 78px; display: flex; align-items: center; gap: 18px; justify-content: space-between; padding: 18px 0; }
+.topbar { min-height: 60px; display: flex; align-items: center; gap: 18px; justify-content: space-between; padding: 10px 0; }
 .top-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
 .sync { color: var(--faint); font-size: 12px; margin-right: 5px; white-space: nowrap; }
 .sync b { color: var(--muted); font-weight: 500; }
@@ -106,31 +106,32 @@ a { color: inherit; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- hero ---------- */
-.hero { display: grid; grid-template-columns: 1.1fr .9fr; align-items: end; gap: 36px; padding: 38px 0 34px; }
-.eyebrow { margin: 0 0 12px; color: var(--green); font-size: 10.5px; font-weight: 700; letter-spacing: 2.1px; }
-.hero h1 { margin: 0 0 12px; font-size: clamp(28px, 4vw, 46px); line-height: 1.17; letter-spacing: -.7px; font-weight: 800; }
+.hero { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.15fr); align-items: center; gap: 24px; padding: 8px 0 16px; }
+.eyebrow { margin: 0 0 5px; color: var(--green); font-size: 10px; font-weight: 700; letter-spacing: 1.8px; }
+.hero h1 { margin: 0 0 6px; font-size: clamp(23px, 2.7vw, 32px); line-height: 1.15; letter-spacing: -.5px; font-weight: 800; }
 .hero h1 em { font-style: normal; color: var(--green); }
-.lede { color: var(--muted); margin: 0; max-width: 520px; font-size: 14px; line-height: 1.8; }
-.summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; }
-.stat { min-width: 0; border: 1px solid var(--line); border-radius: 15px; background: rgba(15,23,38,.65); padding: 13px 12px; }
-.stat .v { font-size: 24px; font-weight: 750; letter-spacing: -.4px; line-height: 1.15; }
-.stat .k { margin-top: 6px; color: var(--faint); font-size: 11px; white-space: nowrap; }
+.lede { color: var(--muted); margin: 0; max-width: 520px; font-size: 12.5px; line-height: 1.6; }
+.summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.stat { min-width: 0; border: 1px solid var(--line); border-radius: 13px; background: rgba(15,23,38,.65); padding: 9px 10px; }
+.stat .v { font-size: 21px; font-weight: 750; letter-spacing: -.4px; line-height: 1.15; }
+.stat .k { margin-top: 3px; color: var(--muted); font-size: 10.5px; font-weight: 600; }
+.stat .s { margin-top: 3px; color: var(--faint); font-size: 10px; line-height: 1.35; }
 .stat.good .v { color: var(--green); }
 .stat.warn .v { color: var(--amber); }
 .stat.bad .v { color: var(--red); }
 
 /* ---------- sections / cards ---------- */
-.section { margin: 10px 0 38px; }
-.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 15px; }
+.section { margin: 4px 0 22px; }
+.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
 .section-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .section-title h2 { margin: 0; font-size: 19px; letter-spacing: -.2px; font-weight: 750; }
 .section-title .en { color: var(--faint); font: 10px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; border: 1px solid var(--line);
   padding: 2px 7px; border-radius: 6px; }
 .section-desc { color: var(--faint); font-size: 12px; margin: 0; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 15px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
 .card { --accent: var(--green); position: relative; overflow: hidden; border-radius: var(--radius);
   border: 1px solid var(--line); background: linear-gradient(160deg, rgba(19,32,51,.93), rgba(12,20,34,.96));
-  padding: 20px 21px 17px; box-shadow: var(--shadow); transition: border-color .2s, transform .2s; min-width: 0; }
+  padding: 16px 18px 13px; box-shadow: var(--shadow); transition: border-color .2s, transform .2s; min-width: 0; }
 .card:hover { border-color: var(--line-2); transform: translateY(-1px); }
 .card::before { content: ""; position: absolute; top: -120px; right: -80px; width: 240px; height: 220px; border-radius: 50%;
   background: radial-gradient(circle, var(--accent), transparent 68%); opacity: .13; filter: blur(10px); pointer-events: none; }
@@ -147,7 +148,23 @@ a { color: inherit; }
 .card.status-paused { border-style: dashed; box-shadow: none; background: linear-gradient(160deg, rgba(18,28,44,.6), rgba(11,18,31,.7)); }
 .card.status-paused::after { opacity: .22; background: var(--faint); }
 .card.status-paused .balance { color: var(--muted); }
+.card.health-critical { border-color: rgba(255,114,136,.55); box-shadow: 0 0 0 1px rgba(255,114,136,.12), var(--shadow); }
+.card.health-triggered { border-color: rgba(255,180,84,.48); }
+.card.health-near { border-color: rgba(255,214,102,.32); }
+.card.health-unprotected-low { border-color: rgba(255,180,84,.36); }
+.card.health-unprotected:not(.read-paused):not(.read-unbound) { border-color: rgba(145,164,189,.24); }
+.card.read-auth, .card.read-error { border-color: rgba(255,114,136,.45); }
+.card.read-paused, .card.read-unbound { border-style: dashed; box-shadow: none; background: linear-gradient(160deg, rgba(18,28,44,.6), rgba(11,18,31,.7)); }
+.card.read-paused::after, .card.read-unbound::after { opacity: .22; background: var(--faint); }
+.card.read-paused .balance, .card.read-unbound .balance { color: var(--muted); }
 .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; position: relative; z-index: 1; }
+.card-badges { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
+.read-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--faint); white-space: nowrap; }
+.read-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .85; }
+.read-badge.ok { color: var(--green); }
+.read-badge.auth, .read-badge.error { color: #ff9aaa; font-weight: 650; }
+.read-badge.pending, .read-badge.unbound { color: var(--muted); }
+.read-badge.paused { color: var(--faint); }
 .who { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .avatar { width: 39px; height: 39px; flex: 0 0 39px; display: grid; place-items: center; border-radius: 12px;
   color: var(--accent); background: rgba(255,255,255,.055); border: 1px solid var(--line); font-size: 16px; font-weight: 800; }
@@ -157,15 +174,21 @@ a { color: inherit; }
 .pill::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .pill.ok { color: var(--green); background: rgba(61,220,151,.10); }
 .pill.low { color: var(--amber); background: rgba(255,180,84,.11); }
+.pill.critical { color: #ff9aaa; background: rgba(255,114,136,.16); }
+.pill.triggered { color: #ffb454; background: rgba(255,180,84,.13); }
+.pill.near { color: #ffd166; background: rgba(255,214,102,.11); }
+.pill.unprotected-low { color: #ffb454; background: rgba(255,180,84,.11); }
+.pill.unprotected { color: var(--muted); background: rgba(145,164,189,.09); }
+.pill.sufficient { color: var(--green); background: rgba(61,220,151,.10); }
 .pill.error, .pill.auth { color: var(--red); background: rgba(255,114,136,.11); }
 .pill.unbound, .pill.pending { color: var(--muted); background: rgba(145,164,189,.09); }
 .pill.paused { color: var(--faint); background: rgba(145,164,189,.09); }
-.balance-box { position: relative; z-index: 1; margin: 23px 0 16px; }
+.balance-box { position: relative; z-index: 1; margin: 16px 0 12px; }
 .balance-kicker { color: var(--faint); font-size: 11px; letter-spacing: .5px; margin-bottom: 4px; }
-.balance { display: block; font-size: clamp(30px, 4vw, 38px); line-height: 1.16; font-weight: 780; letter-spacing: -1px; color: var(--text); overflow-wrap: anywhere; }
+.balance { display: block; font-size: clamp(28px, 3.2vw, 35px); line-height: 1.16; font-weight: 780; letter-spacing: -1px; color: var(--text); overflow-wrap: anywhere; }
 .balance.dim { color: var(--faint); font-weight: 650; font-size: 27px; letter-spacing: -.3px; }
 .balance-unit { display: inline-block; color: var(--muted); font-size: 14px; font-weight: 500; margin-left: 5px; letter-spacing: 0; }
-.meta { color: var(--muted); font-size: 12px; min-height: 18px; line-height: 1.55; position: relative; z-index: 1; }
+.meta { color: var(--muted); font-size: 12px; min-height: 12px; line-height: 1.55; position: relative; z-index: 1; }
 .threshold { color: var(--faint); font-size: 11px; margin-top: 4px; position: relative; z-index: 1; }
 .usage-row { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .usage-chip { font-size: 11px; color: var(--faint); border: 1px solid var(--line); background: rgba(255,255,255,.025);
@@ -173,9 +196,12 @@ a { color: inherit; }
 .usage-chip b { color: var(--muted); font-weight: 650; }
 .usage-chip.warn { color: var(--amber); border-color: rgba(255,180,84,.28); background: rgba(255,180,84,.07); }
 .usage-chip.warn b { color: var(--amber); }
+.forecast-note { position: relative; z-index: 1; margin-top: 5px; color: var(--faint); font-size: 10.5px; line-height: 1.5; }
+.rule-warning { position: relative; z-index: 1; display: inline-block; margin-top: 7px; padding: 4px 8px; border-radius: 8px; color: #ffd08a; background: rgba(255,180,84,.075); border: 1px solid rgba(255,180,84,.24); font-size: 11px; line-height: 1.5; }
+.read-issues { position: relative; z-index: 1; margin-top: 6px; color: #ffb980; font-size: 11px; line-height: 1.5; }
 .card-error { position: relative; z-index: 1; margin-top: 12px; padding: 8px 10px; border-radius: 9px; background: rgba(255,114,136,.075);
   color: #ff9aaa; border: 1px solid rgba(255,114,136,.16); font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
-.card-foot { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.card-foot { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--line); }
 .stamp { color: var(--faint); font-size: 11px; }
 .stamp b { font-weight: 500; color: var(--muted); }
 .card-actions { display: flex; align-items: center; gap: 4px; }
@@ -346,7 +372,7 @@ a { color: inherit; }
   .wrap { width: min(100% - 28px, 1240px); }
   .topbar { padding-top: 14px; align-items: flex-start; }
   .sync { display: none; }
-  .hero { grid-template-columns: 1fr; gap: 22px; padding-top: 30px; }
+  .hero { grid-template-columns: 1fr; gap: 14px; padding-top: 8px; }
   .summary { grid-template-columns: repeat(4, 1fr); }
   .stat { padding: 11px 9px; }
   .stat .v { font-size: 21px; }
@@ -404,25 +430,17 @@ a { color: inherit; }
     <div>
       <p class="eyebrow">ALL BALANCES · ONE SCREEN</p>
       <h1>余额，<em>一眼看清。</em></h1>
-      <p class="lede">把外部中转站和你自部署的服务放在一起。自动读取，定时更新；只留下当前余额、更新时间，和需要你注意的那一张卡片。</p>
+      <p class="lede">余额健康按可用天数 / 金额地板判断，读取状态单独标识；提醒未生效会直接提示，最紧迫的站点始终排在左上。</p>
     </div>
     <div id="summary" class="summary" aria-label="状态摘要"></div>
   </section>
 
-  <section class="section" aria-labelledby="external-title">
+  <section class="section" aria-labelledby="stations-title">
     <div class="section-head">
-      <div class="section-title"><h2 id="external-title">外部中转站</h2><span class="en">external</span></div>
-      <p class="section-desc">用你的登录 Token 读取账户余额</p>
+      <div class="section-title"><h2 id="stations-title">站点状态</h2><span class="en">priority</span></div>
+      <p class="section-desc">按紧迫度排序：紧急 / 已触发 → 余额很低未设线 → 读取异常 → 接近提醒 → 未判断 → 充足</p>
     </div>
-    <div id="external-grid" class="grid"></div>
-  </section>
-
-  <section class="section" aria-labelledby="self-title">
-    <div class="section-head">
-      <div class="section-title"><h2 id="self-title">自部署服务</h2><span class="en">self-hosted</span></div>
-      <p class="section-desc">直接读取本机网关的账号积分</p>
-    </div>
-    <div id="self-grid" class="grid"></div>
+    <div id="stations-grid" class="grid"></div>
   </section>
 
   <footer class="foot">
@@ -467,11 +485,16 @@ a { color: inherit; }
   const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
   const fmtNum = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
-  const statusMeta = {
-    ok: ["正常", "ok"], low: ["余额提醒", "low"], unbound: ["未绑定", "unbound"],
-    pending: ["等待采集", "pending"], error: ["读取失败", "error"], auth: ["令牌失效", "auth"],
-    paused: ["已暂停", "paused"],
+  const healthMeta = {
+    critical: ["紧急", "critical"], triggered: ["已触发提醒", "triggered"], near: ["接近提醒", "near"],
+    unprotected_low: ["余额很低 · 未设提醒线", "unprotected-low"], unprotected: ["无法判断", "unprotected"],
+    sufficient: ["余额充足", "sufficient"],
   };
+  const readMeta = {
+    ok: ["读取正常", "ok"], auth: ["令牌失效", "auth"], error: ["读取失败", "error"],
+    unbound: ["未绑定 Token", "unbound"], pending: ["等待首次读取", "pending"], paused: ["监控已暂停", "paused"],
+  };
+  const failureKindLabel = { auth: "令牌失效", network: "网络异常", http: "HTTP 异常", parse: "解析异常" };
   const adapterLetter = { bearlab: "B", tokenfree: "T", workbuddy: "W", qoder: "Q", newapi: "N", sub2api: "S" };
   const adapterKind = {
     bearlab: "外部中转 · BearLab", tokenfree: "外部中转 · TokenFree",
@@ -560,42 +583,51 @@ a { color: inherit; }
     return new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   }
   function reminderHtml(s) {
-    const parts = [];
-    if (s.low_threshold != null) parts.push("余额 ≤ " + fmtThreshold(s.low_threshold, s.unit));
-    if (s.days_threshold != null) parts.push("可用 < " + fmtNum(s.days_threshold) + " 天");
-    return parts.length ? `<div class="threshold">提醒：${esc(parts.join(" 或 "))}</div>` : "";
+    const rules = [];
+    if (s.low_threshold != null) rules.push("余额 ≤ " + fmtThreshold(s.low_threshold, s.unit));
+    if (s.days_threshold != null) rules.push("可用 < " + fmtNum(s.days_threshold) + " 天");
+    return `<div class="threshold">提醒规则：${esc(rules.length ? rules.join(" 或 ") : "未设置")}</div>`;
+  }
+  function observedText(hours) {
+    const h = Number(hours || 0);
+    if (!Number.isFinite(h) || h <= 0) return "不足 1 分钟";
+    if (h < 1) return Math.max(1, Math.round(h * 60)) + " 分钟";
+    return (Math.round(h * 10) / 10).toLocaleString("en-US", { maximumFractionDigits: 1 }) + " 小时";
   }
   function usageHtml(s) {
     const c = s.consumption;
-    if (!c || !["ok", "low"].includes(s.status) || s.balance == null) return "";
+    if (!c || s.read_status !== "ok" || s.balance == null) return "";
     const f = c.forecast || {};
     const unit = s.unit || "";
     const chips = [];
+    let note = "";
     const sp = c.spike || {};
     if (sp.enabled && sp.is_spike) {
-      chips.push(`<span class="usage-chip warn" title="最近 1 小时消耗 ${esc(fmtThreshold(sp.recent_spend, unit))}；活跃小时基线 ${esc(fmtThreshold(sp.baseline_hourly || 0, unit))}/小时，触发线 ${esc(fmtThreshold(sp.threshold || 0, unit))}">⚠ 近 1h 消耗异常</span>`);
+      chips.push(`<span class="usage-chip warn" title="最近 1 小时消耗 ${esc(fmtThreshold(sp.recent_spend, unit))}；活跃小时基线 ${esc(fmtThreshold(sp.baseline_hourly || 0, unit))}/小时">⚠ 近 1h 消耗异常</span>`);
     }
-    const thrDays = s.days_threshold;
     if (f.days_remaining != null) {
-      const low = f.low_by_days || (thrDays != null && f.eligible_for_alert && f.days_remaining < thrDays);
-      const prefix = f.confidence === "low" ? "试算 · 可用" : "可用";
-      const conf = f.confidence === "low" ? "早期数据试算，仅供参考" : (f.confidence === "medium" ? "中等置信度" : "高置信度");
-      chips.push(`<span class="usage-chip ${low ? "warn" : ""}" title="按近 ${esc(f.window_hours || 24)} 小时消耗速度估算；已观察 ${esc(f.observed_hours || 0)} 小时（${conf}）">${prefix} <b>${esc(fmtNum(f.days_remaining))}</b> 天</span>`);
+      const d = Number(f.days_remaining);
+      const low = ["critical", "triggered"].includes(s.health);
+      const disp = d < 1 ? "约 " + Math.max(1, Math.round(d * 24)) + " 小时" : "约 " + (Math.round(d * 10) / 10).toFixed(1) + " 天";
+      chips.push(`<span class="usage-chip ${low ? "warn" : ""}">预计可用 <b>${esc(disp)}</b></span>`);
+      const conf = f.confidence === "low" ? "早期试算" : (f.confidence === "medium" ? "中等置信" : "较高置信");
+      note = `按近 ${esc(f.window_hours || 24)}h 消耗速度估算 · 已观察 ${observedText(f.observed_hours)} · ${conf}`;
     } else if (f.reason === "no_recent_consumption") {
       chips.push(`<span class="usage-chip">近 24h 无明显消耗</span>`);
     } else if (f.reason === "insufficient_data" && s.samples > 0) {
-      chips.push(`<span class="usage-chip">消耗数据积累中</span>`);
+      chips.push(`<span class="usage-chip">消耗数据积累中${f.observed_hours > 0 ? "（已观察 " + esc(observedText(f.observed_hours)) + "）" : ""}</span>`);
     }
     const today = c.today || {};
     if (today.spend > 0) {
-      const label = today.complete_from_start ? "今日" : (today.covered_from ? "今日（自 " + timeHM(today.covered_from) + "）" : "今日");
+      const label = today.complete_from_start ? "今日消耗" : (today.covered_from ? "今日已记录（自 " + timeHM(today.covered_from) + " 起）" : "今日消耗");
       chips.push(`<span class="usage-chip">${esc(label)} −${esc(fmtThreshold(today.spend, unit))}</span>`);
     }
-    return chips.length ? `<div class="usage-row">${chips.join("")}</div>` : "";
+    if (!chips.length && !note) return "";
+    return `<div class="usage-row">${chips.join("")}</div>${note ? `<div class="forecast-note">${esc(note)}</div>` : ""}`;
   }
   function metaText(s) {
     const m = s.meta || {};
-    if (s.status === "paused") return "监控已暂停，不参与自动采集与提醒";
+    if (s.read_status === "paused") return "监控已暂停，不参与自动采集与提醒";
     if (s.adapter === "workbuddy" && m.accounts_total != null) {
       let t = (m.accounts_healthy ?? 0) + " / " + m.accounts_total + " 个账号可用";
       if (m.accounts_disabled) t += " · " + m.accounts_disabled + " 个已禁用";
@@ -606,20 +638,23 @@ a { color: inherit; }
       return (m.accounts_enabled ?? 0) + " / " + m.accounts_total + " 个账号启用";
     }
     if (s.module === "external") {
-      if (s.status === "unbound") return "还没有绑定登录 Token";
-      if (s.status === "error" || s.status === "auth") return s.last_ok ? "当前显示上次成功读取的余额" : "等待有效 Token 后读取余额";
-      if (s.status === "pending") return "首次采集进行中...";
+      if (s.read_status === "unbound") return "还没有绑定登录 Token";
+      if (s.read_status === "error" || s.read_status === "auth") return s.last_ok ? "当前显示上次成功读取的余额" : "等待有效 Token 后读取余额";
+      if (s.read_status === "pending") return "首次采集进行中...";
       if (s.adapter === "tokenfree" && m.points != null) return "另有 " + fmtNum(m.points) + " 积分（与账户余额分开）";
-      return "余额读取正常";
+      return "";
     }
     return "";
   }
   function cardHtml(s) {
-    const sm = statusMeta[s.status] || ["未知", "error"];
+    const hm = healthMeta[s.health] || ["无法判断", "unprotected"];
+    const rm = readMeta[s.read_status] || ["未知", "error"];
+    const [healthLabel, healthCls] = hm;
+    const [readLabel, readCls] = rm;
     const value = s.configured && s.balance != null ? esc(s.balance_display || fmtNum(s.balance)) : null;
-    const isUnbound = s.status === "unbound";
-    const isPending = s.status === "pending" && s.balance == null;
-    const isPaused = s.status === "paused";
+    const isUnbound = s.read_status === "unbound";
+    const isPending = s.read_status === "pending" && s.balance == null;
+    const isPaused = s.read_status === "paused";
     const kicker = balanceKicker[s.adapter] || "余额";
     let valueHtml = "";
     if (isUnbound) {
@@ -632,8 +667,17 @@ a { color: inherit; }
     } else {
       valueHtml = `<span class="balance dim">—</span>`;
     }
-    const error = s.error && ["error", "auth"].includes(s.status)
-      ? `<div class="card-error">${esc(s.error)}</div>` : "";
+    let badges = "";
+    if (isUnbound) badges = `<span class="pill unbound">未绑定</span>`;
+    else if (isPaused) badges = `<span class="pill paused">已暂停</span>`;
+    else badges = `<span class="pill ${healthCls}">${esc(healthLabel)}</span><span class="read-badge ${readCls}">${esc(readLabel)}</span>`;
+    const error = s.error && ["error", "auth"].includes(s.read_status)
+      ? `<div class="card-error">${esc(readLabel)}：${esc(s.error)}</div>` : "";
+    const lf = s.last_failure;
+    const failInfo = s.recent_failures > 0
+      ? `<div class="read-issues">近 24h 读取失败 <b>${esc(s.recent_failures)}</b> 次${lf ? ` · 最近 ${esc(timeHM(lf.ts))} ${esc(failureKindLabel[lf.error_kind] || "读取异常")}` : ""}${s.read_status === "ok" ? " · 当前已恢复" : ""}</div>` : "";
+    const ruleWarning = (!isUnbound && !isPaused && s.rule_warning)
+      ? `<div class="rule-warning">${esc(s.rule_warning)}</div>` : "";
     const threshold = isUnbound ? "" : reminderHtml(s);
     const usage = usageHtml(s);
     let footer = "";
@@ -654,32 +698,33 @@ a { color: inherit; }
         <button class="mini-btn accent" type="button" data-act="refresh">↻ 刷新</button>
       </div></div>`;
     }
-    return `<article class="card status-${esc(s.status)}" data-id="${esc(s.id)}" data-adapter="${esc(s.adapter)}">
+    return `<article class="card health-${esc(s.health || "unprotected")} read-${esc(s.read_status)}${isPaused ? " is-paused" : ""}${isUnbound ? " is-unbound" : ""}" data-id="${esc(s.id)}" data-adapter="${esc(s.adapter)}" data-health="${esc(s.health || "")}">
       <div class="card-top">
         <div class="who"><div class="avatar">${esc(adapterLetter[s.adapter] || s.name.slice(0,1))}</div>
           <div class="station-name"><h3>${esc(s.name)}</h3><span class="kind">${esc(adapterKind[s.adapter] || "")}</span></div></div>
-        <span class="pill ${sm[1]}">${esc(sm[0])}</span>
+        <div class="card-badges">${badges}</div>
       </div>
       <div class="balance-box"><div class="balance-kicker">${esc(kicker)}</div>${valueHtml}</div>
       <div class="meta">${esc(metaText(s))}</div>
-      ${usage}${threshold}${error}${footer}
+      ${usage}${threshold}${ruleWarning}${failInfo}${error}${footer}
     </article>`;
   }
 
   function renderOverview() {
     if (!state) return;
-    const ext = state.stations.filter(s => s.module === "external").sort((a,b) => a.id - b.id);
-    const self = state.stations.filter(s => s.module === "selfhosted").sort((a,b) => a.id - b.id);
-    $("#external-grid").innerHTML = ext.length ? ext.map(cardHtml).join("") : `<div class="empty-note">还没有外部站。</div>`;
-    $("#self-grid").innerHTML = self.length ? self.map(cardHtml).join("") : `<div class="empty-note">还没有自部署服务。</div>`;
+    // Backend already orders all stations by urgency; keep one grid so the
+    // most dangerous station (external or self-hosted) is always top-left.
+    $("#stations-grid").innerHTML = state.stations.length
+      ? state.stations.map(cardHtml).join("") : `<div class="empty-note">还没有站点。</div>`;
     const sum = state.summary || {};
+    const alerts = (sum.critical || 0) + (sum.triggered || 0);
     const stats = [
-      ["已纳管", sum.total || 0, ""],
-      ["正常", sum.ok || 0, "good"],
-      ["需关注", sum.attention || 0, sum.attention ? "warn" : ""],
-      ["待处理", (sum.unbound || 0) + (sum.pending || 0) + (sum.paused || 0), ""],
+      { v: sum.total || 0, k: "已纳管", s: `读取正常 ${sum.read_ok || 0}/${sum.total || 0} · 未设金额线 ${sum.no_amount_floor || 0}`, cls: "" },
+      { v: alerts, k: "余额告警", s: `紧急 ${sum.critical || 0} · 已触发 ${sum.triggered || 0}`, cls: sum.critical ? "bad" : sum.triggered ? "warn" : "" },
+      { v: sum.near || 0, k: "接近提醒", s: `无法判断 ${(sum.unprotected || 0) + (sum.unprotected_low || 0)} 站`, cls: sum.near ? "warn" : "" },
+      { v: sum.read_attention || 0, k: "读取异常", s: `近 24h 曾失败 ${sum.read_issues || 0} 站`, cls: sum.read_attention ? "bad" : sum.read_issues ? "warn" : "" },
     ];
-    $("#summary").innerHTML = stats.map(x => `<div class="stat ${x[2]}"><div class="v">${esc(x[1])}</div><div class="k">${esc(x[0])}</div></div>`).join("");
+    $("#summary").innerHTML = stats.map(x => `<div class="stat ${x.cls}"><div class="v">${esc(x.v)}</div><div class="k">${esc(x.k)}</div><div class="s">${esc(x.s)}</div></div>`).join("");
     $("#sync-label").innerHTML = state.latest_attempt_at
       ? `上次采集 <b title="${esc(fullClock(state.latest_attempt_at))}">${esc(ago(state.latest_attempt_at))}</b>`
       : "等待首次采集";
@@ -703,19 +748,34 @@ a { color: inherit; }
   async function doRefresh(id) {
     if (busy) return;
     busy = true;
-    const btn = id ? null : $("#refresh-btn");
-    if (btn) { btn.disabled = true; btn.classList.add("is-spinning"); }
+    const btn = id ? $(`.card[data-id="${id}"] [data-act="refresh"]`) : $("#refresh-btn");
+    const orig = btn ? btn.innerHTML : "";
+    if (btn) {
+      btn.disabled = true;
+      if (id) btn.textContent = "刷新中…";
+      else { btn.classList.add("is-spinning"); btn.innerHTML = `<span class="refresh-icon">↻</span> 正在刷新…`; }
+    }
     try {
       const data = await api("/api/refresh", { method: "POST", body: id ? { id } : {} });
       state = data; renderOverview();
       const target = id ? data.stations.find(s => s.id === id) : null;
-      if (target && target.status === "unbound") showToast("这个站还没有填写 Token。", true);
-      else if (target && ["error", "auth"].includes(target.status)) showToast(target.error || "读取失败", true);
-      else showToast(target ? target.name + " 已刷新" : "已刷新全部站点");
+      if (target && target.read_status === "unbound") showToast("这个站还没有填写 Token。", true);
+      else if (target && ["error", "auth"].includes(target.read_status)) showToast(target.error || "读取失败", true);
+      else if (target) showToast(`${target.name} 已刷新 · ${healthMeta[target.health]?.[0] || "已更新"}`);
+      else {
+        const sm = data.summary || {};
+        const alertN = (sm.critical || 0) + (sm.triggered || 0);
+        let msg = `刷新完成：${sm.total || 0} 站`;
+        if (alertN) msg += ` · 余额告警 ${alertN}`;
+        if (sm.near) msg += ` · 接近提醒 ${sm.near}`;
+        if (sm.read_attention) msg += ` · 读取异常 ${sm.read_attention}`;
+        else if (sm.read_issues) msg += ` · 近 24h 曾失败 ${sm.read_issues} 站`;
+        showToast(msg, !!sm.read_attention || !!sm.critical);
+      }
     } catch (e) { showToast(e.message || "刷新失败", true); }
     finally {
       busy = false;
-      if (btn) { btn.disabled = false; btn.classList.remove("is-spinning"); }
+      if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = orig; btn.classList.remove("is-spinning"); }
     }
   }
 
@@ -738,7 +798,7 @@ a { color: inherit; }
   function openSettings(focusId) {
     if (!state) return;
     const rows = state.stations.map(s => {
-      const sm = statusMeta[s.status] || ["未知", "error"];
+      const sm = readMeta[s.read_status] || ["未知", "error"];
       const acc = accentOf[s.adapter] || "#7cc4ff";
       let form = `<div class="form-grid">
         <div class="form-item full"><label for="name-${s.id}">站点显示名称</label>
@@ -850,10 +910,10 @@ a { color: inherit; }
         showToast((target ? target.name : "站点") + " 已保存；后台刷新进行中，稍后自动更新");
       } else if (!enabled) {
         showToast((target ? target.name : "站点") + " 已保存，监控已暂停");
-      } else if (target && ["error", "auth"].includes(target.status)) {
+      } else if (target && ["error", "auth"].includes(target.read_status)) {
         openSettings(id); // let them see the error and adjust token
         showToast(target.error || "已保存，但读取失败", true);
-      } else if (target && target.status === "unbound") {
+      } else if (target && target.read_status === "unbound") {
         showToast("已保存设置。未绑定 Token。", true);
       } else {
         showToast(target ? target.name + " 已保存并刷新" : "已保存");
@@ -1299,8 +1359,8 @@ a { color: inherit; }
           <input class="input token" id="add-token" type="password" placeholder="粘贴 Access Token；登录助手会自动填入 Cookie JSON" autocomplete="new-password" spellcheck="false"></div>
         <div class="form-item full" id="add-refresh-wrap" hidden><label for="add-refresh">Refresh Token · 可选（Sub2API 系）</label>
           <input class="input token" id="add-refresh" type="password" placeholder="粘贴 refresh_token，可自动续期" autocomplete="new-password" spellcheck="false"></div>
-        <div class="form-item"><label for="add-threshold">低余额提醒线（可选）</label>
-          <input class="input" id="add-threshold" type="number" step="any" min="0" placeholder="不设提醒"></div>
+        <div class="form-item"><label for="add-threshold">低余额金额线（新站默认 1，可清空关闭）</label>
+          <input class="input" id="add-threshold" type="number" step="any" min="0" value="1" placeholder="清空关闭"></div>
         <div class="form-item"><label for="add-days">预计可用天数线（可选）</label>
           <input class="input" id="add-days" type="number" step="0.5" min="0" max="365" value="3" placeholder="清空关闭"></div>
         <div class="form-item full"><label class="check"><input type="checkbox" id="add-spike" checked> 启用异常消耗提醒（近 1 小时消耗远高于平时时通知）</label></div>
@@ -1648,7 +1708,7 @@ a { color: inherit; }
   $("#prices-btn").addEventListener("click", () => openPrices());
   $("#rates-btn").addEventListener("click", () => openRates());
   $("#alerts-btn").addEventListener("click", () => openAlerts());
-  for (const id of ["external-grid", "self-grid"]) {
+  for (const id of ["stations-grid"]) {
     $("#" + id).addEventListener("click", (e) => {
       const btn = e.target.closest("[data-act]"); if (!btn) return;
       const card = btn.closest("[data-id]"); if (!card) return;

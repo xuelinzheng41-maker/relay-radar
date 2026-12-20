@@ -2411,11 +2411,96 @@ def compute_consumption(conn, st, balance, now: int) -> dict:
     }
 
 
+def suggested_floor_for_unit(unit: str) -> float:
+    """Suggested amount floor for new/unconfigured stations (assessment only; never auto-alerts)."""
+    u = (unit or "").strip().upper()
+    if u in ("", "¥", "￥", "CNY", "$", "USD"):
+        return 1.0
+    return 100.0
+
+
+def assess_station_health(st, balance, cons: dict, read_status: str) -> dict:
+    """Separate balance health from transport/read status.
+
+    Suggested floors only assess unconfigured stations; they never create alerts.
+    Health codes: critical / triggered / near / unprotected_low / unprotected / sufficient.
+    """
+    unit = st["unit"] or ""
+    suggested = suggested_floor_for_unit(unit)
+    floor = float(st["low_threshold"]) if st["low_threshold"] is not None else None
+    days_thr = float(st["days_threshold"]) if st["days_threshold"] is not None else None
+    fc = cons.get("forecast") or {}
+    days = fc.get("days_remaining") if (fc.get("reason") == "ok" and fc.get("eligible_for_alert")) else None
+    bal = float(balance) if balance is not None else None
+    amount_trig = floor is not None and bal is not None and bal <= floor + 1e-12
+    amount_near = floor is not None and bal is not None and not amount_trig and bal <= floor * 1.5 + 1e-12
+    days_trig = days is not None and days_thr is not None and days < days_thr - 1e-12
+    days_crit = days is not None and days <= 1.0 + 1e-12
+    days_near = days is not None and days_thr is not None and not days_trig and days <= days_thr + 2.0 + 1e-12
+    critical = amount_trig or days_crit
+    near = (not critical) and (amount_near or days_near)
+    notify_active = bool(floor is not None or (days_thr is not None and days is not None))
+    low_band = bal is not None and bal <= suggested * 1.5 + 1e-12
+    if critical:
+        health = "critical"
+    elif days_trig:
+        health = "triggered"
+    elif near:
+        health = "near"
+    elif floor is None and (days_thr is None or days is None):
+        health = "unprotected_low" if low_band else "unprotected"
+    elif days is not None or floor is not None:
+        health = "sufficient"
+    else:
+        health = "unprotected"
+    if floor is None:
+        rule_warning = ("未设金额线 · 当前仅按可用天数提醒" if notify_active
+                        else "未设金额线 · 当前不会提醒")
+    elif days_thr is not None and days is None:
+        rule_warning = "可用天数暂无法估算 · 当前按金额线提醒"
+    else:
+        rule_warning = None
+    # Urgency ordering: dangerous/actionable first, unassessed next, healthy last.
+    if read_status in ("paused", "unbound", "pending"):
+        bucket = 7
+    elif health == "critical":
+        bucket = 0
+    elif health == "triggered":
+        bucket = 1
+    elif health == "unprotected_low":
+        bucket = 2
+    elif read_status in ("auth", "error"):
+        bucket = 3
+    elif health == "near":
+        bucket = 4
+    elif health == "unprotected":
+        bucket = 5
+    else:
+        bucket = 6
+    if days is not None:
+        urgency = float(days)
+    elif floor is not None and bal is not None and floor > 0:
+        urgency = max(bal, 0.0) / floor
+    elif bal is not None:
+        urgency = max(bal, 0.0) / suggested
+    else:
+        urgency = 1e9
+    return {
+        "health": health, "notify_active": notify_active,
+        "no_amount_floor": floor is None, "suggested_floor": suggested,
+        "amount_triggered": bool(amount_trig), "amount_near": bool(amount_near),
+        "days_triggered": bool(days_trig), "days_near": bool(days_near),
+        "days_critical": bool(days_crit), "forecast_days_usable": days is not None,
+        "rule_warning": rule_warning,
+        "sort_bucket": bucket, "sort_urgency": round(float(urgency), 6),
+    }
+
+
 def overview_payload():
     conn = db()
     rows = conn.execute("SELECT * FROM stations ORDER BY sort,id").fetchall()
     latest_attempt_at = 0
-    stations = []
+    ranked = []
     now = int(time.time())
     for st in rows:
         sid = st["id"]
@@ -2432,34 +2517,39 @@ def overview_payload():
         cons = compute_consumption(conn, st, bal, now)
         configured = not (st["adapter"] in EXTERNAL_ADAPTERS and not _clean_token(st["token"]))
         enabled = bool(st["enabled"])
-        status = "pending"
+        read_status = "pending"
         error = None
         error_kind = None
         if not enabled:
-            status = "paused"
+            read_status = "paused"
         elif not configured:
-            status = "unbound"
+            read_status = "unbound"
         elif last_attempt is None:
-            status = "pending"
+            read_status = "pending"
         elif not last_attempt["ok"]:
             error = last_attempt["error"]
             error_kind = last_attempt["error_kind"]
-            status = "auth" if error_kind == "auth" else "error"
+            read_status = "auth" if error_kind == "auth" else "error"
         else:
-            threshold = st["low_threshold"]
-            amount_low = threshold is not None and bal is not None and float(bal) <= float(threshold)
-            status = "low" if (amount_low or cons["forecast"].get("low_by_days")) else "ok"
-            if last_attempt is not None:
-                latest_attempt_at = max(latest_attempt_at, last_attempt["ts"])
+            read_status = "ok"
         if last_attempt is not None:
             latest_attempt_at = max(latest_attempt_at, last_attempt["ts"])
+        recent_cutoff = now - 86400
+        recent_failures = conn.execute(
+            "SELECT COUNT(*) n FROM samples WHERE station_id=? AND ok=0 AND ts>=?", (sid, recent_cutoff)
+        ).fetchone()["n"]
+        last_fail = conn.execute(
+            "SELECT ts,error_kind FROM samples WHERE station_id=? AND ok=0 AND ts>=? ORDER BY id DESC LIMIT 1",
+            (sid, recent_cutoff),
+        ).fetchone()
+        health_info = assess_station_health(st, bal, cons, read_status)
         detail = {}
         if last_ok and last_ok["detail"]:
             try:
                 detail = json.loads(last_ok["detail"])
             except Exception:
                 detail = {}
-        stations.append({
+        view = {
             "id": sid,
             "adapter": st["adapter"],
             "module": st["module"],
@@ -2476,7 +2566,8 @@ def overview_payload():
             "configured": configured,
             "has_token": bool(_clean_token(st["token"])),
             "has_refresh_token": bool(_clean_token(st["refresh_token"])),
-            "status": status,
+            # `status` is now explicitly the read/transport status, kept for compatibility.
+            "status": read_status, "read_status": read_status,
             "balance": bal,
             "balance_display": fmt_balance(bal, st["unit"]),
             "meta": detail,
@@ -2485,22 +2576,34 @@ def overview_payload():
             "last_attempt": last_attempt["ts"] if last_attempt else None,
             "last_ok": last_ok["ts"] if last_ok else None,
             "samples": count,
+            "recent_failures": int(recent_failures),
+            "last_failure": ({"ts": last_fail["ts"], "error_kind": last_fail["error_kind"]}
+                             if last_fail is not None else None),
             "consumption": cons,
-        })
+        }
+        view.update(health_info)
+        ranked.append(((view["sort_bucket"], view["sort_urgency"], st["sort"], sid), view))
     conn.close()
-    normal = sum(1 for x in stations if x["status"] == "ok")
-    attention = sum(1 for x in stations if x["status"] in ("low", "error", "auth"))
+    stations = [v for _, v in sorted(ranked, key=lambda x: x[0])]
+
+    def count_health(*names):
+        return sum(1 for x in stations if x["health"] in names)
     return {
         "server_time": int(time.time()),
         "poll_seconds": POLL_SECONDS,
         "latest_attempt_at": latest_attempt_at or None,
         "summary": {
             "total": len(stations),
-            "ok": normal,
-            "attention": attention,
-            "unbound": sum(1 for x in stations if x["status"] == "unbound"),
-            "pending": sum(1 for x in stations if x["status"] == "pending"),
-            "paused": sum(1 for x in stations if x["status"] == "paused"),
+            "critical": count_health("critical"), "triggered": count_health("triggered"),
+            "near": count_health("near"), "sufficient": count_health("sufficient"),
+            "unprotected": count_health("unprotected"), "unprotected_low": count_health("unprotected_low"),
+            "read_ok": sum(1 for x in stations if x["read_status"] == "ok"),
+            "read_attention": sum(1 for x in stations if x["read_status"] in ("auth", "error")),
+            "read_issues": sum(1 for x in stations if x["recent_failures"] > 0),
+            "no_amount_floor": sum(1 for x in stations if x["low_threshold"] is None),
+            "unbound": sum(1 for x in stations if x["read_status"] == "unbound"),
+            "pending": sum(1 for x in stations if x["read_status"] == "pending"),
+            "paused": sum(1 for x in stations if x["read_status"] == "paused"),
         },
         "stations": stations,
     }
@@ -2621,16 +2724,21 @@ def create_station(data: dict) -> int:
     if not token:
         raise ValueError("请填写 Access Token")
     refresh = _clean_token(str(data.get("refresh_token") or ""))
-    raw_thr = data.get("low_threshold")
-    if raw_thr in (None, ""):
-        threshold = None
+    if "low_threshold" not in data:
+        # New external stations get a conservative default amount floor;
+        # existing stations are never backfilled silently. Explicit null/"" disables it.
+        threshold = 1.0
     else:
-        try:
-            threshold = float(raw_thr)
-        except (TypeError, ValueError):
-            raise ValueError("低余额提醒线必须是数字")
-        if threshold < 0:
-            raise ValueError("低余额提醒线不能为负数")
+        raw_thr = data.get("low_threshold")
+        if raw_thr in (None, ""):
+            threshold = None
+        else:
+            try:
+                threshold = float(raw_thr)
+            except (TypeError, ValueError):
+                raise ValueError("低余额提醒线必须是数字")
+            if threshold < 0:
+                raise ValueError("低余额提醒线不能为负数")
     raw_days = data.get("days_threshold", DEFAULT_DAYS_THRESHOLD)
     if raw_days in (None, ""):
         days_threshold = None
