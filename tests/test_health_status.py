@@ -62,9 +62,9 @@ def helper_cases():
     # Explicit floor: triggered amount is critical; 2x floor with no forecast is sufficient.
     h = server.assess_station_health(st(low=1.0), 0.07, cons(None, "insufficient_data", False), "ok")
     assert h["health"] == "critical" and h["amount_triggered"] and h["notify_active"], h
-    assert h["rule_warning"] == "可用天数暂无法估算 · 当前按金额线提醒", h
+    assert h["rule_warning"] is None, h
     h = server.assess_station_health(st(low=1.0), 2.0, cons(None, "insufficient_data", False), "ok")
-    assert h["health"] == "sufficient" and h["notify_active"] and h["rule_warning"], h
+    assert h["health"] == "sufficient" and h["notify_active"] and h["rule_warning"] is None, h
     h = server.assess_station_health(st(low=1.0), 1.2, cons(None, "insufficient_data", False), "ok")
     assert h["health"] == "near" and h["amount_near"] and h["sort_bucket"] == 4, h
     print("PASS explicit amount floor gives critical / near / sufficient and keeps days warning")
@@ -150,6 +150,7 @@ def overview_cases():
     assert sm["unprotected_low"] == 1 and sm["unprotected"] == 1 and sm["sufficient"] == 1, sm
     assert sm["read_ok"] == 4 and sm["read_attention"] == 1 and sm["read_issues"] == 2, sm
     assert sm["no_amount_floor"] == 4, sm
+    assert sm["balance_alerts_sent_24h"] == 0, sm
     print("PASS overview: read/health split, recent failures, warnings, urgency order and summary")
 
     # New stations get default floor 1 when omitted; explicit null remains opt-out.

@@ -980,12 +980,14 @@ def pricing_sub2api(st) -> dict:
                 flags.append("分时/高峰倍率")
             if user_rate is not None:
                 flags.append("用户专属倍率")
-            offers.append(_offer_base(
+            offer = _offer_base(
                 name, str(m.get("platform") or ""), gname, eff_rate,
                 base_input, base_output, base_cache_read, base_cache_write,
                 official_input=official_input, official_output=official_output,
                 tiers_count=tiers, time_variable=time_var, flags=flags, currency="USD",
-            ))
+            )
+            offer["group_id"] = g.get("id")
+            offers.append(offer)
     return {
         "source": "sub2api_model_plaza", "currency": "USD",
         "models_count": len({str(m.get("name")) for g in groups if isinstance(g, dict)
@@ -2473,8 +2475,6 @@ def assess_station_health(st, balance, cons: dict, read_status: str) -> dict:
     if floor is None:
         rule_warning = ("未设金额线 · 当前仅按可用天数提醒" if notify_active
                         else "未设金额线 · 当前不会提醒")
-    elif days_thr is not None and days is None:
-        rule_warning = "可用天数暂无法估算 · 当前按金额线提醒"
     else:
         rule_warning = None
     # Urgency ordering: dangerous/actionable first, unassessed next, healthy last.
@@ -2600,6 +2600,10 @@ def overview_payload():
         }
         view.update(health_info)
         ranked.append(((view["sort_bucket"], view["sort_urgency"], st["sort"], sid), view))
+    balance_alerts_sent_24h = int(conn.execute(
+        "SELECT COUNT(*) n FROM alert_logs WHERE ok=1 AND ts>=?"
+        " AND event IN ('low_enter','low_remind','recovered')", (now - 86400,)
+    ).fetchone()["n"])
     conn.close()
     stations = [v for _, v in sorted(ranked, key=lambda x: x[0])]
 
@@ -2618,6 +2622,7 @@ def overview_payload():
             "read_attention": sum(1 for x in stations if x["read_status"] in ("auth", "error")),
             "read_issues": sum(1 for x in stations if x["recent_failures"] > 0),
             "no_amount_floor": sum(1 for x in stations if x["low_threshold"] is None),
+            "balance_alerts_sent_24h": balance_alerts_sent_24h,
             "unbound": sum(1 for x in stations if x["read_status"] == "unbound"),
             "pending": sum(1 for x in stations if x["read_status"] == "pending"),
             "paused": sum(1 for x in stations if x["read_status"] == "paused"),
@@ -2663,7 +2668,9 @@ def history_payload(sid: int, range_key: str = "24h"):
                     "module": st["module"], "low_threshold": st["low_threshold"],
                     "days_threshold": st["days_threshold"]},
         "range": range_key, "range_label": RANGE_LABELS[range_key],
+        "range_start": start, "range_end": now,
         "samples": [{"ts": r["ts"], "ok": True, "balance": r["balance"]} for r in pts],
+        "failures": [{"ts": r["ts"], "error_kind": r["error_kind"]} for r in rows if not r["ok"]],
         "recent": [{"ts": r["ts"], "ok": bool(r["ok"]), "balance": r["balance"],
                     "error": r["error"], "error_kind": r["error_kind"]} for r in recent],
         "consumption": stat,

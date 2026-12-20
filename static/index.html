@@ -97,7 +97,7 @@ a { color: inherit; }
 .login-foot { margin: 20px 0 0; color: var(--faint); font-size: 12px; text-align: center; }
 
 /* ---------- topbar ---------- */
-.topbar { min-height: 60px; display: flex; align-items: center; gap: 18px; justify-content: space-between; padding: 10px 0; }
+.topbar { min-height: 52px; display: flex; align-items: center; gap: 18px; justify-content: space-between; padding: 6px 0; }
 .top-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
 .sync { color: var(--faint); font-size: 12px; margin-right: 5px; white-space: nowrap; }
 .sync b { color: var(--muted); font-weight: 500; }
@@ -106,32 +106,32 @@ a { color: inherit; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- hero ---------- */
-.hero { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.15fr); align-items: center; gap: 24px; padding: 8px 0 16px; }
-.eyebrow { margin: 0 0 5px; color: var(--green); font-size: 10px; font-weight: 700; letter-spacing: 1.8px; }
-.hero h1 { margin: 0 0 6px; font-size: clamp(23px, 2.7vw, 32px); line-height: 1.15; letter-spacing: -.5px; font-weight: 800; }
+.hero { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.28fr); align-items: center; gap: 20px; padding: 2px 0 9px; }
+.eyebrow { margin: 0 0 3px; color: var(--green); font-size: 9.5px; font-weight: 700; letter-spacing: 1.7px; }
+.hero h1 { margin: 0 0 4px; font-size: clamp(21px, 2.4vw, 28px); line-height: 1.12; letter-spacing: -.5px; font-weight: 800; }
 .hero h1 em { font-style: normal; color: var(--green); }
-.lede { color: var(--muted); margin: 0; max-width: 520px; font-size: 12.5px; line-height: 1.6; }
-.summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.stat { min-width: 0; border: 1px solid var(--line); border-radius: 13px; background: rgba(15,23,38,.65); padding: 9px 10px; }
-.stat .v { font-size: 21px; font-weight: 750; letter-spacing: -.4px; line-height: 1.15; }
-.stat .k { margin-top: 3px; color: var(--muted); font-size: 10.5px; font-weight: 600; }
-.stat .s { margin-top: 3px; color: var(--faint); font-size: 10px; line-height: 1.35; }
+.lede { color: var(--muted); margin: 0; max-width: 520px; font-size: 11.5px; line-height: 1.5; }
+.summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.stat { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: rgba(15,23,38,.65); padding: 7px 9px; }
+.stat .v { font-size: 19px; font-weight: 750; letter-spacing: -.4px; line-height: 1.12; }
+.stat .k { margin-top: 2px; color: var(--muted); font-size: 10px; font-weight: 600; }
+.stat .s { margin-top: 2px; color: var(--faint); font-size: 9.5px; line-height: 1.3; overflow-wrap: anywhere; }
 .stat.good .v { color: var(--green); }
 .stat.warn .v { color: var(--amber); }
 .stat.bad .v { color: var(--red); }
 
 /* ---------- sections / cards ---------- */
-.section { margin: 4px 0 22px; }
-.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+.section { margin: 2px 0 12px; }
+.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 7px; }
 .section-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.section-title h2 { margin: 0; font-size: 19px; letter-spacing: -.2px; font-weight: 750; }
+.section-title h2 { margin: 0; font-size: 17px; letter-spacing: -.2px; font-weight: 750; }
 .section-title .en { color: var(--faint); font: 10px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; border: 1px solid var(--line);
   padding: 2px 7px; border-radius: 6px; }
 .section-desc { color: var(--faint); font-size: 12px; margin: 0; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(285px, 1fr)); gap: 10px; }
 .card { --accent: var(--green); position: relative; overflow: hidden; border-radius: var(--radius);
   border: 1px solid var(--line); background: linear-gradient(160deg, rgba(19,32,51,.93), rgba(12,20,34,.96));
-  padding: 16px 18px 13px; box-shadow: var(--shadow); transition: border-color .2s, transform .2s; min-width: 0; }
+  padding: 12px 16px 9px; box-shadow: var(--shadow); transition: border-color .2s, transform .2s; min-width: 0; }
 .card:hover { border-color: var(--line-2); transform: translateY(-1px); }
 .card::before { content: ""; position: absolute; top: -120px; right: -80px; width: 240px; height: 220px; border-radius: 50%;
   background: radial-gradient(circle, var(--accent), transparent 68%); opacity: .13; filter: blur(10px); pointer-events: none; }
@@ -165,11 +165,11 @@ a { color: inherit; }
 .read-badge.auth, .read-badge.error { color: #ff9aaa; font-weight: 650; }
 .read-badge.pending, .read-badge.unbound { color: var(--muted); }
 .read-badge.paused { color: var(--faint); }
-.who { display: flex; align-items: center; gap: 11px; min-width: 0; }
-.avatar { width: 39px; height: 39px; flex: 0 0 39px; display: grid; place-items: center; border-radius: 12px;
+.who { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.avatar { width: 34px; height: 34px; flex: 0 0 34px; display: grid; place-items: center; border-radius: 10px;
   color: var(--accent); background: rgba(255,255,255,.055); border: 1px solid var(--line); font-size: 16px; font-weight: 800; }
-.station-name h3 { font-size: 16px; line-height: 1.3; font-weight: 700; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kind { display: block; margin-top: 3px; font-size: 11px; color: var(--faint); }
+.station-name h3 { font-size: 15px; line-height: 1.25; font-weight: 700; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kind { display: block; margin-top: 2px; font-size: 10.5px; color: var(--faint); }
 .pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 650; white-space: nowrap; }
 .pill::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .pill.ok { color: var(--green); background: rgba(61,220,151,.10); }
@@ -183,29 +183,29 @@ a { color: inherit; }
 .pill.error, .pill.auth { color: var(--red); background: rgba(255,114,136,.11); }
 .pill.unbound, .pill.pending { color: var(--muted); background: rgba(145,164,189,.09); }
 .pill.paused { color: var(--faint); background: rgba(145,164,189,.09); }
-.balance-box { position: relative; z-index: 1; margin: 16px 0 12px; }
-.balance-kicker { color: var(--faint); font-size: 11px; letter-spacing: .5px; margin-bottom: 4px; }
-.balance { display: block; font-size: clamp(28px, 3.2vw, 35px); line-height: 1.16; font-weight: 780; letter-spacing: -1px; color: var(--text); overflow-wrap: anywhere; }
+.balance-box { position: relative; z-index: 1; margin: 9px 0 7px; }
+.balance-kicker { color: var(--faint); font-size: 10px; letter-spacing: .5px; margin-bottom: 1px; }
+.balance { display: block; font-size: clamp(25px, 2.8vw, 31px); line-height: 1.12; font-weight: 780; letter-spacing: -.8px; color: var(--text); overflow-wrap: anywhere; }
 .balance.dim { color: var(--faint); font-weight: 650; font-size: 27px; letter-spacing: -.3px; }
 .balance-unit { display: inline-block; color: var(--muted); font-size: 14px; font-weight: 500; margin-left: 5px; letter-spacing: 0; }
-.meta { color: var(--muted); font-size: 12px; min-height: 12px; line-height: 1.55; position: relative; z-index: 1; }
-.threshold { color: var(--faint); font-size: 11px; margin-top: 4px; position: relative; z-index: 1; }
-.usage-row { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.usage-chip { font-size: 11px; color: var(--faint); border: 1px solid var(--line); background: rgba(255,255,255,.025);
-  border-radius: 7px; padding: 2px 7px; white-space: nowrap; }
+.meta { color: var(--muted); font-size: 11.5px; min-height: 4px; line-height: 1.45; position: relative; z-index: 1; }
+.threshold { color: var(--faint); font-size: 10.5px; margin-top: 3px; position: relative; z-index: 1; }
+.usage-row { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.usage-chip { font-size: 10.5px; color: var(--faint); border: 1px solid var(--line); background: rgba(255,255,255,.025);
+  border-radius: 7px; padding: 1px 6px; white-space: nowrap; }
 .usage-chip b { color: var(--muted); font-weight: 650; }
 .usage-chip.warn { color: var(--amber); border-color: rgba(255,180,84,.28); background: rgba(255,180,84,.07); }
 .usage-chip.warn b { color: var(--amber); }
-.forecast-note { position: relative; z-index: 1; margin-top: 5px; color: var(--faint); font-size: 10.5px; line-height: 1.5; }
+.forecast-note { position: relative; z-index: 1; margin-top: 3px; color: var(--faint); font-size: 10px; line-height: 1.45; }
 .rule-warning { position: relative; z-index: 1; display: inline-block; margin-top: 7px; padding: 4px 8px; border-radius: 8px; color: #ffd08a; background: rgba(255,180,84,.075); border: 1px solid rgba(255,180,84,.24); font-size: 11px; line-height: 1.5; }
-.read-issues { position: relative; z-index: 1; margin-top: 6px; color: #ffb980; font-size: 11px; line-height: 1.5; }
+.read-issues { position: relative; z-index: 1; margin-top: 4px; color: #ffb980; font-size: 10.5px; line-height: 1.45; }
 .card-error { position: relative; z-index: 1; margin-top: 12px; padding: 8px 10px; border-radius: 9px; background: rgba(255,114,136,.075);
   color: #ff9aaa; border: 1px solid rgba(255,114,136,.16); font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
-.card-foot { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--line); }
-.stamp { color: var(--faint); font-size: 11px; }
+.card-foot { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line); }
+.stamp { color: var(--faint); font-size: 10.5px; }
 .stamp b { font-weight: 500; color: var(--muted); }
 .card-actions { display: flex; align-items: center; gap: 4px; }
-.mini-btn { border: 0; background: transparent; color: var(--muted); border-radius: 8px; padding: 4px 7px; font-size: 11.5px; transition: .15s; }
+.mini-btn { border: 0; background: transparent; color: var(--muted); border-radius: 8px; padding: 3px 6px; font-size: 11px; transition: .15s; }
 .mini-btn:hover { color: var(--text); background: rgba(255,255,255,.07); }
 .mini-btn.accent { color: var(--accent); }
 .empty-note { color: var(--faint); font-size: 12.5px; padding: 18px 2px; }
@@ -393,6 +393,11 @@ a { color: inherit; }
 .settings-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .settings-nav .btn { height: 31px; padding: 0 10px; font-size: 11.5px; }
 .settings-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.chart-legend { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--faint); font-size: 10.5px; line-height: 1.55; margin: -8px 0 13px 3px; }
+.legend-line { display: inline-block; width: 18px; height: 2px; border-radius: 2px; background: var(--green); opacity: .8; }
+.legend-fail { color: #ff9aaa; }
+.p-origin { display: block; color: var(--faint); font-size: 10px; line-height: 1.45; margin-top: 2px; overflow-wrap: anywhere; }
+.security-note { color: #ffd08a; background: rgba(255,180,84,.06); border: 1px solid rgba(255,180,84,.22); border-radius: 9px; padding: 7px 9px; margin: 8px 0 0; }
 
 /* ---------- toast ---------- */
 .toast { position: fixed; left: 50%; bottom: 28px; z-index: 99; transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
@@ -523,7 +528,7 @@ a { color: inherit; }
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
   const fmtNum = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
   const healthMeta = {
-    critical: ["紧急", "critical"], triggered: ["已触发提醒", "triggered"], near: ["接近提醒", "near"],
+    critical: ["紧急", "critical"], triggered: ["低于提醒线", "triggered"], near: ["接近提醒", "near"],
     unprotected_low: ["余额很低 · 未设提醒线", "unprotected-low"], unprotected: ["无法判断", "unprotected"],
     sufficient: ["余额充足", "sufficient"],
   };
@@ -767,8 +772,8 @@ a { color: inherit; }
     const alerts = (sum.critical || 0) + (sum.triggered || 0);
     const stats = [
       { v: sum.total || 0, k: "已纳管", s: `读取正常 ${sum.read_ok || 0}/${sum.total || 0} · 未设金额线 ${sum.no_amount_floor || 0}`, cls: "" },
-      { v: alerts, k: "余额告警", s: `紧急 ${sum.critical || 0} · 已触发 ${sum.triggered || 0}`, cls: sum.critical ? "bad" : sum.triggered ? "warn" : "" },
-      { v: sum.near || 0, k: "接近提醒", s: `无法判断 ${(sum.unprotected || 0) + (sum.unprotected_low || 0)} 站`, cls: sum.near ? "warn" : "" },
+      { v: alerts, k: "余额告警", s: `紧急 ${sum.critical || 0} · 低于线 ${sum.triggered || 0} · 近24h已发 ${sum.balance_alerts_sent_24h || 0} 次`, cls: sum.critical ? "bad" : sum.triggered ? "warn" : "" },
+      { v: sum.near || 0, k: "接近提醒", s: `未设线但很低 ${sum.unprotected_low || 0} · 无法判断 ${sum.unprotected || 0}`, cls: sum.near || sum.unprotected_low ? "warn" : "" },
       { v: sum.read_attention || 0, k: "读取异常", s: `近 24h 曾失败 ${sum.read_issues || 0} 站`, cls: sum.read_attention ? "bad" : sum.read_issues ? "warn" : "" },
     ];
     $("#summary").innerHTML = stats.map(x => `<div class="stat ${x.cls}"><div class="v">${esc(x.v)}</div><div class="k">${esc(x.k)}</div><div class="s">${esc(x.s)}</div></div>`).join("");
@@ -1030,14 +1035,14 @@ a { color: inherit; }
     } catch (e) { showToast(e.message || "保存失败", true); btn.disabled = false; btn.textContent = "保存并刷新"; }
   }
 
-  function chartSvg(samples, unit) {
+  function chartSvg(samples, unit, opts = {}) {
     const ok = samples.filter(s => s.ok && s.balance != null);
-    if (!ok.length) return `<div class="chart-empty">还没有成功的余额记录。</div>`;
+    if (!ok.length) return `<div class="chart-empty">该时间范围内还没有成功的余额记录。</div>`;
     const W = 720, H = 218, L = 56, R = 16, T = 16, B = 31;
     const vals = ok.map(s => Number(s.balance));
     const dataMin = Math.min(...vals), dataMax = Math.max(...vals);
-    // Honest balance axis: zero-based for non-negative balances (no negative
-    // ticks from padding, no truncated drop). Only true negative history gets a negative axis.
+    // Honest balance axis: zero-based for non-negative balances, no padded
+    // negative ticks and no truncated drop. True negative history gets a negative axis.
     let lo, hi;
     if (dataMin >= 0) {
       lo = 0;
@@ -1048,12 +1053,28 @@ a { color: inherit; }
       lo = dataMin - pad;
       hi = Math.max(dataMax, 0) + pad;
     }
-    const t0 = ok[0].ts, t1 = ok[ok.length - 1].ts;
-    const longSpan = (t1 - t0) > 20 * 3600;
+    // Use the full selected window as the x-domain: 5h of data in a 7d/30d
+    // view stays a short trace at the right instead of stretching across all width.
+    let d0 = Number(opts.rangeStart || ok[0].ts), d1 = Number(opts.rangeEnd || ok[ok.length - 1].ts);
+    if (!Number.isFinite(d0) || d0 <= 0) d0 = Number(ok[0].ts);
+    if (!Number.isFinite(d1) || d1 <= d0) d1 = Math.max(d0 + 1, Number(ok[ok.length - 1].ts));
+    const failures = (opts.failures || []).filter(f => f && Number.isFinite(Number(f.ts))).slice().sort((a, b) => Number(a.ts) - Number(b.ts));
+    const longSpan = (d1 - d0) > 20 * 3600;
     const axisClock = ts => longSpan ? clock(ts) : timeHM(ts);
     const axisFmt = v => Number(v).toLocaleString("en-US", { maximumFractionDigits: Math.abs(hi - lo) < 0.1 ? 4 : 2 });
-    const x = t => t1 === t0 ? L + (W - L - R) / 2 : L + (t - t0) / (t1 - t0) * (W - L - R);
+    const x = t => L + Math.max(0, Math.min(1, (t - d0) / (d1 - d0))) * (W - L - R);
     const y = v => T + (hi - v) / (hi - lo || 1) * (H - T - B);
+    // Split the success polyline at every failure between two successful samples.
+    const segments = [];
+    let seg = [];
+    for (const p of ok) {
+      if (seg.length) {
+        const prev = seg[seg.length - 1];
+        if (failures.some(f => Number(f.ts) > prev.ts && Number(f.ts) <= p.ts)) { segments.push(seg); seg = []; }
+      }
+      seg.push(p);
+    }
+    if (seg.length) segments.push(seg);
     let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="余额历史曲线">`;
     out += `<defs><linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3ddc97" stop-opacity=".23"/><stop offset="100%" stop-color="#3ddc97" stop-opacity="0"/></linearGradient></defs>`;
     for (let i = 0; i <= 3; i++) {
@@ -1062,19 +1083,27 @@ a { color: inherit; }
       out += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="rgba(148,170,205,.13)" stroke-width="1"/>`;
       out += `<text x="${L - 8}" y="${yy + 3.5}" text-anchor="end" fill="#63758e" font-size="10">${esc(axisFmt(val))}</text>`;
     }
-    if (ok.length > 1) {
-      const pts = ok.map(s => `${x(s.ts).toFixed(1)},${y(Number(s.balance)).toFixed(1)}`).join(" ");
-      const area = `M ${x(ok[0].ts).toFixed(1)} ${y(Number(ok[0].balance)).toFixed(1)} ` +
-        ok.slice(1).map(s => `L ${x(s.ts).toFixed(1)} ${y(Number(s.balance)).toFixed(1)} `).join("") +
-        `L ${x(ok[ok.length - 1].ts).toFixed(1)} ${H - B} L ${x(ok[0].ts).toFixed(1)} ${H - B} Z`;
-      out += `<path d="${area}" fill="url(#areaFill)"/>`;
-      out += `<polyline points="${pts}" fill="none" stroke="#3ddc97" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
-      out += ok.map(s => `<circle cx="${x(s.ts).toFixed(1)}" cy="${y(Number(s.balance)).toFixed(1)}" r="${s === ok[ok.length - 1] ? 4 : 2.2}" fill="${s === ok[ok.length - 1] ? "#070b14" : "#3ddc97"}" stroke="${s === ok[ok.length - 1] ? "#3ddc97" : "none"}" stroke-width="2"><title>${esc(fullClock(s.ts))} · ${esc(fmtNum(Number(s.balance)))}</title></circle>`).join("");
-    } else {
-      out += `<circle cx="${x(ok[0].ts)}" cy="${y(Number(ok[0].balance))}" r="4" fill="#3ddc97"/>`;
+    for (const line of segments) {
+      if (line.length > 1) {
+        const pts = line.map(s => `${x(s.ts).toFixed(1)},${y(Number(s.balance)).toFixed(1)}`).join(" ");
+        const area = `M ${x(line[0].ts).toFixed(1)} ${y(Number(line[0].balance)).toFixed(1)} ` +
+          line.slice(1).map(s => `L ${x(s.ts).toFixed(1)} ${y(Number(s.balance)).toFixed(1)} `).join("") +
+          `L ${x(line[line.length - 1].ts).toFixed(1)} ${H - B} L ${x(line[0].ts).toFixed(1)} ${H - B} Z`;
+        out += `<path d="${area}" fill="url(#areaFill)"/>`;
+        out += `<polyline points="${pts}" fill="none" stroke="#3ddc97" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
+      out += line.map(s => {
+        const last = s.ts === ok[ok.length - 1].ts;
+        return `<circle cx="${x(s.ts).toFixed(1)}" cy="${y(Number(s.balance)).toFixed(1)}" r="${last ? 4 : 2.1}" fill="${last ? "#070b14" : "#3ddc97"}" stroke="${last ? "#3ddc97" : "none"}" stroke-width="2"><title>${esc(fullClock(s.ts))} · ${esc(fmtNum(Number(s.balance)))}</title></circle>`;
+      }).join("");
     }
-    out += `<text x="${L}" y="${H - 8}" fill="#63758e" font-size="10">${esc(axisClock(t0))}</text>`;
-    if (ok.length > 1) out += `<text x="${W - R}" y="${H - 8}" text-anchor="end" fill="#63758e" font-size="10">${esc(axisClock(t1))}</text>`;
+    for (const f of failures) {
+      const xx = x(f.ts);
+      out += `<line x1="${xx.toFixed(1)}" x2="${xx.toFixed(1)}" y1="${T}" y2="${H - B}" stroke="#ff7288" stroke-opacity=".4" stroke-width="1" stroke-dasharray="3 4"/>`;
+      out += `<path d="M ${(xx - 4).toFixed(1)} ${H - B} L ${(xx + 4).toFixed(1)} ${H - B} L ${xx.toFixed(1)} ${H - B - 7} Z" fill="#ff7288"><title>${esc(fullClock(f.ts))} · 读取失败${f.error_kind ? " · " + esc(failureKindLabel[f.error_kind] || f.error_kind) : ""}</title></path>`;
+    }
+    out += `<text x="${L}" y="${H - 8}" fill="#63758e" font-size="10">${esc(axisClock(d0))}</text>`;
+    out += `<text x="${W - R}" y="${H - 8}" text-anchor="end" fill="#63758e" font-size="10">${esc(axisClock(d1))}</text>`;
     out += `</svg>`;
     return out;
   }
@@ -1117,12 +1146,14 @@ a { color: inherit; }
       <table class="hist-table"><thead><tr><th>时间</th><th>余额</th><th>状态 / 错误</th></tr></thead><tbody>
       ${recent.map(r => `<tr><td>${esc(fullShort(r.ts))}</td><td class="num">${r.ok && r.balance != null ? esc(val(r.balance)) : "—"}</td>
         <td>${r.ok ? `<span class="ok">成功</span>` : `<span class="err-text">${esc(r.error || "读取失败")}</span>`}</td></tr>`).join("")}</tbody></table>` : "";
-    const chart = samples.length ? `<div class="chart-card">${chartSvg(samples, unit)}</div>`
+    const failures = data.failures || [];
+    const chart = samples.length ? `<div class="chart-card">${chartSvg(samples, unit, { rangeStart: data.range_start, rangeEnd: data.range_end, failures })}</div>`
       : `<div class="chart-card"><div class="chart-empty">该时间范围内还没有成功的余额记录。</div></div>`;
+    const chartLegend = `<div class="chart-legend"><span class="legend-line"></span>曲线按完整所选范围定位，无数据时段留白${failures.length ? `；<span class="legend-fail">红色虚线 / 三角</span> 表示读取失败 ${failures.length} 次，失败处曲线断开不连线` : ""}</div>`;
     const body = `<div class="hist-ranges">${rangeBtns}<span class="range-note">${esc(sampled)} · 曲线仅显示成功点</span></div>
       ${coverageHtml}
       <div class="hist-summary">${chips}</div>
-      ${chart}
+      ${chart}${chartLegend}
       ${table || `<p class="note">该时间范围内还没有采集记录。</p>`}`;
     openModal(st.name + " · 余额历史", "按时间范围查看余额曲线、区间消耗与最近采集；充值/增加只单独显示，不计入消耗。", body,
       `<button class="btn ghost" type="button" data-history-csv="${st.id}" data-hist-range="${data.range}">下载 CSV</button>
@@ -1413,21 +1444,42 @@ a { color: inherit; }
     }
     const metricName = priceMetricLabels[priceMetric];
     const showMetricCol = ["mixed", "cache90"].includes(priceMetric);
-    const note = `当前共 ${totalModels} 个模型、${eligibleOffers} 条符合口径的报价${q ? "（匹配搜索）" : ""}；显示 ${shown.length} 个${totalModels > shown.length ? "，可输入模型名缩小范围" : ""}。`;
+    const visibleOfferCount = shown.reduce((n, g) => n + Math.min(g.offers.length, 10), 0);
+    const moreModels = totalModels > shown.length;
+    const matchedOffers = models.reduce((n, g) => n + g.offers.length, 0);
+    const truncatedRows = (q ? matchedOffers : eligibleOffers) > visibleOfferCount;
+    const capSuffix = (moreModels ? `（另有 ${totalModels - shown.length} 个模型未显示，可搜索定位）` : "")
+      + (truncatedRows ? "（每个模型最多展示最低前 10 条）" : "");
+    const note = q
+      ? `匹配 ${totalModels} 个模型 / ${matchedOffers} 条报价；当前显示 ${shown.length} 个模型、${visibleOfferCount} 条报价${capSuffix}（全库 ${groups.size} 个模型 / ${eligibleOffers} 条符合口径报价）。`
+      : `共 ${totalModels} 个模型 / ${eligibleOffers} 条符合口径报价；当前显示 ${shown.length} 个模型、${visibleOfferCount} 条报价${capSuffix}。`;
     const cards = shown.map(g => {
       const platforms = Array.from(g.platforms);
       const aliases = Array.from(g.rawNames);
       const offers = g.offers.slice().sort((a, b) =>
         a._metric - b._metric || String(a.station_name).localeCompare(String(b.station_name)) || String(a.group).localeCompare(String(b.group))
       );
+      const dupCounts = {};
+      for (const o of offers) {
+        const dk = o.station_name + "\u0000" + o.group;
+        dupCounts[dk] = (dupCounts[dk] || 0) + 1;
+      }
+      const dupSeen = {};
       const bestVal = offers[0]._metric;
       const best = offers[0];
       const rows = offers.slice(0, 10).map(o => {
         const isBest = Math.abs(o._metric - bestVal) <= Math.max(1e-9, Math.abs(bestVal) * 1e-9);
         const flags = (o.flags || []).map(f => `<span class="price-flag">${esc(f)}</span>`).join("") || `<span class="price-flag neutral">标准</span>`;
+        const dk = o.station_name + "\u0000" + o.group;
+        let dupTag = "";
+        if (dupCounts[dk] > 1) {
+          dupSeen[dk] = (dupSeen[dk] || 0) + 1;
+          dupTag = o.group_id != null ? " · ID " + esc(o.group_id) : " · 报价 " + dupSeen[dk];
+        }
+        const aliasLine = aliases.length > 1 ? `<span class="p-origin">原始名：${esc(o.model)}</span>` : "";
         return `<tr class="${isBest ? "price-best-row" : ""}">
           <td class="p-station">${esc(o.station_name)}</td>
-          <td class="p-group">${esc(o.group)}<br><code>×${esc(fmtGroupRatio(o.group_ratio))}</code></td>
+          <td class="p-group">${esc(o.group)}<br><code>×${esc(fmtGroupRatio(o.group_ratio))}${dupTag}</code>${aliasLine}</td>
           ${showMetricCol ? `<td class="p-val ${isBest ? "active" : ""}">${esc(fmtPrice(o._metric))}</td>` : ""}
           <td class="p-val ${!showMetricCol && priceMetric === "input" && isBest ? "active" : ""}">${esc(fmtPrice(o.input))}</td>
           <td class="p-val ${!showMetricCol && priceMetric === "output" && isBest ? "active" : ""}">${esc(fmtPrice(o.output))}</td>
@@ -1557,6 +1609,7 @@ a { color: inherit; }
         <div class="form-item full"><label>显示单位</label>
           <div class="note" style="margin:8px 0 0">NewAPI 自动按站点配置显示 ¥ / $ / 其它；Sub2API 按 $ 显示。</div></div>
       </div>
+      <p class="note security-note"><b>不要把 Token 发给任何人</b>，也不要在截图或聊天中展示；保存后输入框始终为密码框、不会回显。NewAPI 请使用长期访问令牌（PAT），不要填网页登录的 15 分钟 JWT。</p>
       <div id="add-test-result" class="test-result" role="status"></div>
       <div class="form-actions">
         <button class="btn ghost" type="button" data-add-test>测试连接</button>

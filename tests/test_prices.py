@@ -161,6 +161,7 @@ def main():
     mu = find(sub_offers, "m-user", "UserRate")
     assert close(mu["group_ratio"], 0.1) and close(mu["input"], 1.0) and close(mu["output"], 5.0), mu
     assert "用户专属倍率" in mu["flags"]
+    assert ms["group_id"] == 1 and mo["group_id"] == 3 and mu["group_id"] == 4, (ms.get("group_id"), mo.get("group_id"), mu.get("group_id"))
     assert all(o["model"] != "m-subonly" for o in sub_offers)
     print("PASS Sub2API Base x user/group rate, flags, subscriptions/images/per-request/non-USD excluded")
 

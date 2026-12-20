@@ -203,6 +203,8 @@ def main():
     h24 = server.history_payload(hs, "24h")
     h7 = server.history_payload(hs, "7d")
     h30 = server.history_payload(hs, "30d")
+    assert h24["range_end"] - h24["range_start"] == 86400, (h24["range_start"], h24["range_end"])
+    assert len(h24["failures"]) == 1 and h24["failures"][0]["error_kind"] == "network", h24["failures"]
     assert len(h24["samples"]) <= server.MAX_CHART_POINTS + 1 and len(h7["samples"]) <= server.MAX_CHART_POINTS + 1
     assert len(h24["recent"]) == 16 and h24["recent"][0]["ok"] is False, h24["recent"][0]
     assert h7["consumption"]["attempts"] == 501 and h7["consumption"]["range"] == "7d"
