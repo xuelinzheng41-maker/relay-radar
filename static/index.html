@@ -208,6 +208,8 @@ a { color: inherit; }
 .mini-btn { border: 0; background: transparent; color: var(--muted); border-radius: 8px; padding: 3px 6px; font-size: 11px; transition: .15s; }
 .mini-btn:hover { color: var(--text); background: rgba(255,255,255,.07); }
 .mini-btn.accent { color: var(--accent); }
+.mini-btn.site-jump { display: inline-flex; align-items: center; gap: 2px; text-decoration: none; white-space: nowrap; }
+.mini-btn.site-jump:hover { color: var(--green); background: rgba(61,220,151,.08); }
 .empty-note { color: var(--faint); font-size: 12.5px; padding: 18px 2px; }
 .foot { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--faint); font-size: 11px; padding: 4px 0 26px; }
 
@@ -620,6 +622,15 @@ a { color: inherit; }
     const p = n => String(n).padStart(2, "0");
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
   }
+  function externalSiteUrl(s) {
+    if (!s || s.module !== "external") return "";
+    try {
+      const u = new URL(String(s.base_url || "").trim());
+      if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+      u.username = ""; u.password = "";
+      return u.href;
+    } catch (e) { return ""; }
+  }
   function fmtThreshold(v, unit) {
     if (v == null) return "";
     if (unit === "$" || unit.toUpperCase() === "USD") return "$" + fmtNum(v);
@@ -732,11 +743,16 @@ a { color: inherit; }
     }
     const threshold = isUnbound ? "" : reminderHtml(s);
     const usage = usageHtml(s);
+    const siteUrl = externalSiteUrl(s);
+    const siteLink = siteUrl
+      ? `<a class="mini-btn site-jump" href="${esc(siteUrl)}" target="_blank" rel="noopener noreferrer" title="在新标签页打开 ${esc(s.name)} 站点">去站点 ↗</a>`
+      : "";
     let footer = "";
     if (isUnbound) {
-      footer = `<div class="card-foot"><span class="stamp">绑定后自动采集</span><div class="card-actions"><button class="mini-btn accent" type="button" data-act="settings">填写 Token →</button></div></div>`;
+      footer = `<div class="card-foot"><span class="stamp">绑定后自动采集</span><div class="card-actions">${siteLink}<button class="mini-btn accent" type="button" data-act="settings">填写 Token →</button></div></div>`;
     } else if (isPaused) {
       footer = `<div class="card-foot"><span class="stamp">监控已暂停</span><div class="card-actions">
+        ${siteLink}
         ${s.samples > 0 ? `<button class="mini-btn" type="button" data-act="history">历史</button>` : ""}
         <button class="mini-btn" type="button" data-act="settings">设置</button>
         <button class="mini-btn accent" type="button" data-act="enable">启用</button>
@@ -746,6 +762,7 @@ a { color: inherit; }
         ? `更新于 <b title="${esc(fullClock(s.last_attempt))}">${esc(ago(s.last_attempt))}</b>`
         : "等待首次采集";
       footer = `<div class="card-foot"><span class="stamp">${stamp}</span><div class="card-actions">
+        ${siteLink}
         ${s.samples > 0 ? `<button class="mini-btn" type="button" data-act="history">历史</button>` : ""}
         <button class="mini-btn accent" type="button" data-act="refresh">↻ 刷新</button>
       </div></div>`;
