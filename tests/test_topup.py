@@ -66,6 +66,29 @@ def main():
     assert h_low["health"] == "critical" and h_low["amount_triggered"], h_low
     print("PASS top-up observation never overrides an explicit amount-floor critical")
 
+    # With a little fresh post-top-up history (>=10 min, 3 points), show a
+    # provisional forecast immediately; only the 2h mark enables alert/health use.
+    working = add_station(conn, "RechargedWorking")
+    add_sample(conn, working, now - 12 * 3600, 8.0)
+    add_sample(conn, working, now - 1800, 26.0)       # top-up, new baseline
+    add_sample(conn, working, now - 1200, 25.5)       # -0.5
+    add_sample(conn, working, now - 600, 25.0)        # -0.5
+    add_sample(conn, working, now - 60, 24.8)         # -0.2
+    conn.commit()
+    stw = server.station_by_id(conn, working)
+    fcw = server.compute_forecast(conn, stw, 24.8, now)
+    assert fcw["reason"] == "ok" and fcw["flow_basis"] == "post_topup", fcw
+    assert fcw["days_remaining"] is not None and fcw["eligible_for_alert"] is False, fcw
+    assert not fcw["low_by_days"] and fcw["confidence"] == "low", fcw
+    assert abs(fcw["spend"] - 1.2) < 1e-9, fcw
+    # Estimate is shown from post-top-up burn only (1.2 spent over ~29 min).
+    exp_working = 24.8 / (1.2 / fcw["observed_hours"]) / 24.0
+    assert abs(fcw["days_remaining"] - exp_working) < 0.01, (fcw, exp_working)
+    cw = server.compute_consumption(conn, stw, 24.8, now)
+    hw = server.assess_station_health(stw, 24.8, cw, "ok")
+    assert hw["health"] == "sufficient", hw
+    print("PASS recharge observation: provisional days shown after 10 min / 3 points; alerts wait for 2h")
+
     # ── enough post-top-up history: forecast uses only post-top-up spending ──
     post = add_station(conn, "PostTopup")
     start = now - 86400

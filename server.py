@@ -57,6 +57,10 @@ FORECAST_TOPUP_OBSERVE_SECONDS = max(
     FORECAST_ALERT_MIN_SPAN_SECONDS,
     int(os.environ.get("RELAY_RADAR_FORECAST_TOPUP_OBSERVE_SECONDS", "7200")),
 )
+FORECAST_TOPUP_MIN_SPAN_SECONDS = max(
+    120,
+    int(os.environ.get("RELAY_RADAR_FORECAST_TOPUP_MIN_SECONDS", "600")),
+)
 SAMPLE_RETENTION_DAYS = max(7, int(os.environ.get("RELAY_RADAR_SAMPLE_RETENTION_DAYS", "90")))
 SAMPLE_MAX_PER_STATION = max(5000, int(os.environ.get("RELAY_RADAR_SAMPLE_MAX_PER_STATION", "60000")))
 DEFAULT_DAYS_THRESHOLD = 3.0
@@ -2353,11 +2357,13 @@ def compute_forecast(conn, st, balance, now: int) -> dict:
     if topup is not None:
         flow = _post_topup_flow(conn, st["id"], topup, now)
         basis = "post_topup"
-        min_span = FORECAST_TOPUP_OBSERVE_SECONDS
+        early_span = FORECAST_TOPUP_MIN_SPAN_SECONDS
+        alert_span = FORECAST_TOPUP_OBSERVE_SECONDS
     else:
         flow = _window_flow(conn, st["id"], window_start, now)
         basis = "24h"
-        min_span = FORECAST_MIN_SPAN_SECONDS
+        early_span = FORECAST_MIN_SPAN_SECONDS
+        alert_span = FORECAST_ALERT_MIN_SPAN_SECONDS
     obs = flow["observed_seconds"]
     points = flow["points"]
     spend = flow["spend"]
@@ -2369,9 +2375,9 @@ def compute_forecast(conn, st, balance, now: int) -> dict:
         "days_threshold": st["days_threshold"], "low_by_days": False,
         "alert_min_hours": FORECAST_ALERT_MIN_SPAN_SECONDS / 3600.0,
         "flow_basis": basis, "topup_ts": topup["ts"] if topup is not None else None,
-        "observe_required_seconds": min_span,
+        "observe_required_seconds": alert_span,
     }
-    if points < 3 or obs < min_span:
+    if points < 3 or obs < early_span:
         if topup is not None:
             out["reason"] = "post_topup_observing"
         return out
@@ -2383,7 +2389,7 @@ def compute_forecast(conn, st, balance, now: int) -> dict:
     days = None
     if balance is not None:
         days = max(float(balance), 0.0) / hourly / 24.0
-    eligible = obs >= FORECAST_ALERT_MIN_SPAN_SECONDS and days is not None
+    eligible = obs >= alert_span and days is not None
     confidence = "high" if obs >= 86400 else ("medium" if obs >= 21600 else "low")
     out.update({
         "hourly_burn": round(hourly, 8), "daily_burn": round(hourly * 24.0, 6),
@@ -2630,6 +2636,15 @@ def overview_payload():
             "SELECT ts,error_kind FROM samples WHERE station_id=? AND ok=0 AND ts>=? ORDER BY id DESC LIMIT 1",
             (sid, recent_cutoff),
         ).fetchone()
+        recent_rows = conn.execute(
+            "SELECT ok FROM samples WHERE station_id=? ORDER BY id DESC LIMIT 50", (sid,)
+        ).fetchall()
+        consecutive_successes = 0
+        for rr in recent_rows:
+            if rr["ok"]:
+                consecutive_successes += 1
+            else:
+                break
         health_info = assess_station_health(st, bal, cons, read_status)
         detail = {}
         if last_ok and last_ok["detail"]:
@@ -2665,6 +2680,7 @@ def overview_payload():
             "last_ok": last_ok["ts"] if last_ok else None,
             "samples": count,
             "recent_failures": int(recent_failures),
+            "consecutive_successes": consecutive_successes,
             "last_failure": ({"ts": last_fail["ts"], "error_kind": last_fail["error_kind"]}
                              if last_fail is not None else None),
             "consumption": cons,
@@ -2691,7 +2707,7 @@ def overview_payload():
             "unprotected": count_health("unprotected"), "unprotected_low": count_health("unprotected_low"),
             "read_ok": sum(1 for x in stations if x["read_status"] == "ok"),
             "read_attention": sum(1 for x in stations if x["read_status"] in ("auth", "error")),
-            "read_issues": sum(1 for x in stations if x["recent_failures"] > 0),
+            "read_issues": sum(1 for x in stations if x["recent_failures"] > 0 and x["consecutive_successes"] < 2),
             "no_amount_floor": sum(1 for x in stations if x["low_threshold"] is None),
             "balance_alerts_sent_24h": balance_alerts_sent_24h,
             "unbound": sum(1 for x in stations if x["read_status"] == "unbound"),

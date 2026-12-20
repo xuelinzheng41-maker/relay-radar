@@ -151,6 +151,17 @@ def overview_cases():
     assert sm["read_ok"] == 4 and sm["read_attention"] == 1 and sm["read_issues"] == 2, sm
     assert sm["no_amount_floor"] == 4, sm
     assert sm["balance_alerts_sent_24h"] == 0, sm
+    assert d["consecutive_successes"] == 1 and a["consecutive_successes"] == 0
+    # Two successful refreshes after a failure hide the card warning and clear summary read_issues.
+    conn = server.db()
+    add_sample(conn, dragon, now - 45, 0.07)
+    add_sample(conn, dragon, now - 30, 0.07)
+    conn.commit()
+    conn.close()
+    ov2 = server.overview_payload()
+    d2 = next(x for x in ov2["stations"] if x["id"] == dragon)
+    assert d2["recent_failures"] == 1 and d2["consecutive_successes"] >= 2, d2
+    assert ov2["summary"]["read_issues"] == 1, ov2["summary"]
     print("PASS overview: read/health split, recent failures, warnings, urgency order and summary")
 
     # New stations get default floor 1 when omitted; explicit null remains opt-out.
