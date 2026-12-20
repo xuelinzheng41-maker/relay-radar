@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Relay Radar 登录助手",
+  "version": "0.2.1",
+  "description": "通用中转站令牌助手：自动识别 Sub2API / NewAPI 站点并导入 Relay Radar 余额面板。",
+  "permissions": ["storage", "tabs", "scripting", "cookies"],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_title": "Relay Radar 登录助手",
+    "default_popup": "popup.html"
+  }
+}

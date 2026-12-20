@@ -1,0 +1,26 @@
+# runtime secrets and data — never commit
+.env
+.env.*
+!.env.example
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# local artifacts / screenshots
+__pycache__/
+*.py[cod]
+*.log
+shot-*.png
+*.tmp
+static/login-helper.zip
+
+# editor / OS
+.venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Relay Radar · 中转站余额雷达</title>
+<style>
+:root {
+  --bg: #070b14;
+  --bg-2: #0b1220;
+  --surface: #0f1726;
+  --surface-2: #131f32;
+  --surface-3: #18273e;
+  --line: rgba(148, 170, 205, .14);
+  --line-2: rgba(148, 170, 205, .24);
+  --text: #eef4ff;
+  --muted: #91a4bd;
+  --faint: #63758e;
+  --green: #3ddc97;
+  --amber: #ffb454;
+  --red: #ff7288;
+  --blue: #69b7ff;
+  --radius: 20px;
+  --shadow: 0 24px 60px -30px rgba(0, 0, 0, .85);
+  --sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  color: var(--text);
+  background:
+    radial-gradient(1000px 560px at 88% -8%, rgba(61, 220, 151, .105), transparent 62%),
+    radial-gradient(900px 520px at -10% 5%, rgba(92, 132, 255, .10), transparent 62%),
+    linear-gradient(180deg, #070b14 0%, #080e19 48%, #070b14 100%);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+[hidden] { display: none !important; }
+button, input { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+a { color: inherit; }
+::selection { background: rgba(61, 220, 151, .28); }
+
+.noise {
+  position: fixed; inset: 0; pointer-events: none; opacity: .28; z-index: 0;
+  background-image: radial-gradient(rgba(255,255,255,.055) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: linear-gradient(180deg, rgba(0,0,0,.6), transparent 55%);
+}
+.wrap { position: relative; z-index: 1; width: min(1240px, 100% - 48px); margin: 0 auto; }
+
+/* ---------- boot ---------- */
+.boot { min-height: 100vh; display: grid; place-items: center; color: var(--muted); }
+.boot-mark { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center;
+  background: linear-gradient(145deg, var(--green), #238b78); color: #03140f; font-weight: 900; font-size: 22px;
+  box-shadow: 0 12px 30px -8px rgba(61,220,151,.45); margin: 0 auto 16px; }
+
+/* ---------- login ---------- */
+.login { min-height: 100vh; display: grid; place-items: center; padding: 32px 20px; }
+.login-card { position: relative; width: min(430px, 100%); padding: 36px 34px 32px; border-radius: 26px;
+  background: linear-gradient(180deg, rgba(23,36,57,.94), rgba(12,20,34,.97));
+  border: 1px solid var(--line-2); box-shadow: var(--shadow); overflow: hidden; }
+.login-card::before { content: ""; position: absolute; width: 300px; height: 300px; right: -150px; top: -180px;
+  border-radius: 50%; background: rgba(61,220,151,.16); filter: blur(40px); }
+.brand { display: inline-flex; align-items: center; gap: 10px; }
+.brand-mark { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center;
+  background: linear-gradient(145deg, var(--green), #238b78); color: #03140f; font-weight: 900; font-size: 19px; }
+.brand-name { font-size: 17px; font-weight: 750; letter-spacing: .2px; }
+.brand-name small { font-weight: 500; color: var(--muted); font-size: 12px; margin-left: 6px; letter-spacing: .3px; }
+.login-card h1 { position: relative; margin: 38px 0 8px; font-size: 28px; line-height: 1.3; letter-spacing: -.5px; }
+.login-card p { position: relative; color: var(--muted); margin: 0 0 26px; }
+.field-label { display: block; color: var(--muted); font-size: 12px; letter-spacing: .4px; margin-bottom: 8px; }
+.input { width: 100%; height: 46px; border-radius: 13px; border: 1px solid var(--line-2); background: rgba(5,10,19,.65);
+  color: var(--text); padding: 0 14px; outline: none; transition: border-color .15s, box-shadow .15s; }
+.input::placeholder { color: var(--faint); }
+.input:focus { border-color: rgba(61,220,151,.75); box-shadow: 0 0 0 4px rgba(61,220,151,.11); }
+.btn { border: 1px solid var(--line-2); border-radius: 12px; background: rgba(255,255,255,.04); color: var(--text);
+  padding: 9px 14px; display: inline-flex; align-items: center; gap: 7px; font-weight: 600; transition: .15s; white-space: nowrap; }
+.btn:hover { background: rgba(255,255,255,.08); border-color: rgba(148,170,205,.35); }
+.btn.primary { border-color: transparent; color: #031911; background: linear-gradient(140deg, #a6f5d4 0%, #3ddc97 50%, #25b98b 100%);
+  box-shadow: 0 10px 28px -12px rgba(61,220,151,.75); font-weight: 750; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.ghost { background: transparent; }
+.btn.danger { color: #ff9aaa; border-color: rgba(255,114,136,.26); background: rgba(255,114,136,.06); }
+.btn.danger:hover { background: rgba(255,114,136,.12); border-color: rgba(255,114,136,.4); }
+.btn.wide { width: 100%; height: 46px; justify-content: center; }
+.login-error { display: none; margin: 0 0 14px; color: var(--red); background: rgba(255,114,136,.09);
+  border: 1px solid rgba(255,114,136,.25); border-radius: 10px; padding: 9px 11px; font-size: 12.5px; }
+.login-error.show { display: block; }
+.login-foot { margin: 20px 0 0; color: var(--faint); font-size: 12px; text-align: center; }
+
+/* ---------- topbar ---------- */
+.topbar { min-height: 78px; display: flex; align-items: center; gap: 18px; justify-content: space-between; padding: 18px 0; }
+.top-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
+.sync { color: var(--faint); font-size: 12px; margin-right: 5px; white-space: nowrap; }
+.sync b { color: var(--muted); font-weight: 500; }
+.refresh-icon { display: inline-block; }
+.is-spinning .refresh-icon { animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- hero ---------- */
+.hero { display: grid; grid-template-columns: 1.1fr .9fr; align-items: end; gap: 36px; padding: 38px 0 34px; }
+.eyebrow { margin: 0 0 12px; color: var(--green); font-size: 10.5px; font-weight: 700; letter-spacing: 2.1px; }
+.hero h1 { margin: 0 0 12px; font-size: clamp(28px, 4vw, 46px); line-height: 1.17; letter-spacing: -.7px; font-weight: 800; }
+.hero h1 em { font-style: normal; color: var(--green); }
+.lede { color: var(--muted); margin: 0; max-width: 520px; font-size: 14px; line-height: 1.8; }
+.summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; }
+.stat { min-width: 0; border: 1px solid var(--line); border-radius: 15px; background: rgba(15,23,38,.65); padding: 13px 12px; }
+.stat .v { font-size: 24px; font-weight: 750; letter-spacing: -.4px; line-height: 1.15; }
+.stat .k { margin-top: 6px; color: var(--faint); font-size: 11px; white-space: nowrap; }
+.stat.good .v { color: var(--green); }
+.stat.warn .v { color: var(--amber); }
+.stat.bad .v { color: var(--red); }
+
+/* ---------- sections / cards ---------- */
+.section { margin: 10px 0 38px; }
+.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 15px; }
+.section-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.section-title h2 { margin: 0; font-size: 19px; letter-spacing: -.2px; font-weight: 750; }
+.section-title .en { color: var(--faint); font: 10px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; border: 1px solid var(--line);
+  padding: 2px 7px; border-radius: 6px; }
+.section-desc { color: var(--faint); font-size: 12px; margin: 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 15px; }
+.card { --accent: var(--green); position: relative; overflow: hidden; border-radius: var(--radius);
+  border: 1px solid var(--line); background: linear-gradient(160deg, rgba(19,32,51,.93), rgba(12,20,34,.96));
+  padding: 20px 21px 17px; box-shadow: var(--shadow); transition: border-color .2s, transform .2s; min-width: 0; }
+.card:hover { border-color: var(--line-2); transform: translateY(-1px); }
+.card::before { content: ""; position: absolute; top: -120px; right: -80px; width: 240px; height: 220px; border-radius: 50%;
+  background: radial-gradient(circle, var(--accent), transparent 68%); opacity: .13; filter: blur(10px); pointer-events: none; }
+.card::after { content: ""; position: absolute; left: 0; top: 20px; bottom: 20px; width: 2px; border-radius: 3px; background: var(--accent); opacity: .55; }
+.card[data-adapter="bearlab"] { --accent: #ffb454; }
+.card[data-adapter="tokenfree"] { --accent: #55c8ff; }
+.card[data-adapter="workbuddy"] { --accent: #46dda3; }
+.card[data-adapter="qoder"] { --accent: #b39cff; }
+.card[data-adapter="newapi"] { --accent: #ffd166; }
+.card[data-adapter="sub2api"] { --accent: #6ee7ff; }
+.card.status-unbound { border-style: dashed; background: linear-gradient(160deg, rgba(18,28,44,.6), rgba(11,18,31,.7)); box-shadow: none; }
+.card.status-error, .card.status-auth { border-color: rgba(255,114,136,.27); }
+.card.status-low { border-color: rgba(255,180,84,.3); }
+.card.status-paused { border-style: dashed; box-shadow: none; background: linear-gradient(160deg, rgba(18,28,44,.6), rgba(11,18,31,.7)); }
+.card.status-paused::after { opacity: .22; background: var(--faint); }
+.card.status-paused .balance { color: var(--muted); }
+.card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; position: relative; z-index: 1; }
+.who { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.avatar { width: 39px; height: 39px; flex: 0 0 39px; display: grid; place-items: center; border-radius: 12px;
+  color: var(--accent); background: rgba(255,255,255,.055); border: 1px solid var(--line); font-size: 16px; font-weight: 800; }
+.station-name h3 { font-size: 16px; line-height: 1.3; font-weight: 700; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kind { display: block; margin-top: 3px; font-size: 11px; color: var(--faint); }
+.pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 650; white-space: nowrap; }
+.pill::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.pill.ok { color: var(--green); background: rgba(61,220,151,.10); }
+.pill.low { color: var(--amber); background: rgba(255,180,84,.11); }
+.pill.error, .pill.auth { color: var(--red); background: rgba(255,114,136,.11); }
+.pill.unbound, .pill.pending { color: var(--muted); background: rgba(145,164,189,.09); }
+.pill.paused { color: var(--faint); background: rgba(145,164,189,.09); }
+.balance-box { position: relative; z-index: 1; margin: 23px 0 16px; }
+.balance-kicker { color: var(--faint); font-size: 11px; letter-spacing: .5px; margin-bottom: 4px; }
+.balance { display: block; font-size: clamp(30px, 4vw, 38px); line-height: 1.16; font-weight: 780; letter-spacing: -1px; color: var(--text); overflow-wrap: anywhere; }
+.balance.dim { color: var(--faint); font-weight: 650; font-size: 27px; letter-spacing: -.3px; }
+.balance-unit { display: inline-block; color: var(--muted); font-size: 14px; font-weight: 500; margin-left: 5px; letter-spacing: 0; }
+.meta { color: var(--muted); font-size: 12px; min-height: 18px; line-height: 1.55; position: relative; z-index: 1; }
+.threshold { color: var(--faint); font-size: 11px; margin-top: 4px; position: relative; z-index: 1; }
+.card-error { position: relative; z-index: 1; margin-top: 12px; padding: 8px 10px; border-radius: 9px; background: rgba(255,114,136,.075);
+  color: #ff9aaa; border: 1px solid rgba(255,114,136,.16); font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.card-foot { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.stamp { color: var(--faint); font-size: 11px; }
+.stamp b { font-weight: 500; color: var(--muted); }
+.card-actions { display: flex; align-items: center; gap: 4px; }
+.mini-btn { border: 0; background: transparent; color: var(--muted); border-radius: 8px; padding: 4px 7px; font-size: 11.5px; transition: .15s; }
+.mini-btn:hover { color: var(--text); background: rgba(255,255,255,.07); }
+.mini-btn.accent { color: var(--accent); }
+.empty-note { color: var(--faint); font-size: 12.5px; padding: 18px 2px; }
+.foot { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--faint); font-size: 11px; padding: 4px 0 26px; }
+
+/* ---------- modal ---------- */
+.modal { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 22px; }
+.scrim { position: absolute; inset: 0; background: rgba(3, 7, 14, .77); backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px); }
+.dialog { position: relative; width: min(700px, 100%); max-height: min(86vh, 850px); display: flex; flex-direction: column;
+  border-radius: 22px; border: 1px solid var(--line-2); background: #0d1727; box-shadow: 0 30px 100px -20px #000; }
+.dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 22px 24px 15px; border-bottom: 1px solid var(--line); }
+.dialog-head h3 { margin: 0; font-size: 18px; font-weight: 750; }
+.dialog-head p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+.dialog-body { padding: 18px 24px 22px; overflow: auto; }
+.dialog-foot { display: flex; justify-content: flex-end; gap: 9px; padding: 13px 24px 17px; border-top: 1px solid var(--line); }
+.icon-btn { padding: 6px 9px; line-height: 1; color: var(--muted); }
+.settings-row { padding: 15px 0 17px; border-bottom: 1px solid var(--line); }
+.settings-row:last-child { border-bottom: 0; }
+.sr-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 11px; }
+.sr-name { display: flex; align-items: center; gap: 9px; font-weight: 680; font-size: 14px; }
+.sr-name .adot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent, var(--green)); }
+.sr-name small { font-weight: 400; color: var(--faint); font-size: 11px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.form-grid.one { grid-template-columns: 1fr; }
+.form-item { min-width: 0; }
+.form-item.full { grid-column: 1 / -1; }
+.form-item label { display: block; color: var(--faint); font-size: 11px; margin-bottom: 5px; }
+.form-item .input { height: 38px; border-radius: 10px; font-size: 12.5px; }
+.form-item .input.token { font-family: var(--mono); font-size: 11.5px; letter-spacing: .1px; }
+.input.textarea { height: 78px; padding: 9px 12px; resize: vertical; font-family: var(--mono); font-size: 11.5px; line-height: 1.6; }
+.input.textarea.short { height: 58px; }
+.form-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.test-result { display: none; margin-top: 12px; padding: 9px 11px; border-radius: 10px; font-size: 12px; line-height: 1.65;
+  background: rgba(61,220,151,.08); border: 1px solid rgba(61,220,151,.22); color: #b9f5dd; overflow-wrap: anywhere; }
+.test-result.show { display: block; }
+.test-result.bad { background: rgba(255,114,136,.08); border-color: rgba(255,114,136,.25); color: #ffb6c2; }
+.subhead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 22px 0 9px; padding-top: 17px; border-top: 1px solid var(--line); }
+.subhead h4 { margin: 0; font-size: 13.5px; font-weight: 700; }
+.subhead span { color: var(--faint); font-size: 11px; }
+.alert-kind-fields[hidden] { display: none !important; }
+.alert-rule { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin: 0 0 12px; color: var(--faint); font-size: 11.5px; }
+.rule-chip { border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; background: rgba(255,255,255,.025); }
+.channel-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.channel-settings { padding: 14px 0 15px; border-bottom: 1px solid var(--line); }
+.channel-settings:last-child { border-bottom: 0; }
+.channel-settings .sr-head { margin-bottom: 0; }
+.channel-form { border: 1px solid var(--line); border-radius: 14px; padding: 14px 15px 15px; background: rgba(5,10,19,.28); margin-bottom: 14px; }
+.channel-form h4 { margin: 0 0 11px; font-size: 13.5px; }
+.log-table td:last-child { min-width: 90px; }
+.inline-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.check { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 11px; cursor: pointer; }
+.check input { accent-color: var(--green); width: 13px; height: 13px; }
+.note { color: var(--faint); font-size: 11.5px; line-height: 1.7; margin: 0 0 8px; }
+.help-code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.help-link { color: var(--green); text-decoration: none; border-bottom: 1px dashed rgba(61,220,151,.5); }
+.help-link:hover { border-bottom-style: solid; }
+
+/* ---------- history ---------- */
+.hist-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 13px; }
+.hist-chip { border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; color: var(--muted); font-size: 11px; background: rgba(255,255,255,.025); }
+.hist-chip b { color: var(--text); font-weight: 650; margin-left: 5px; }
+.chart-card { border: 1px solid var(--line); border-radius: 15px; padding: 12px 11px 7px; background: rgba(5,10,19,.34); margin-bottom: 17px; overflow: hidden; }
+.chart-card svg { display: block; width: 100%; height: auto; }
+.chart-empty { color: var(--faint); font-size: 12px; padding: 32px 10px; text-align: center; }
+.hist-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.hist-table th { text-align: left; color: var(--faint); font-weight: 500; padding: 0 8px 8px; border-bottom: 1px solid var(--line); }
+.hist-table td { padding: 9px 8px; border-bottom: 1px solid rgba(148,170,205,.075); color: var(--muted); vertical-align: top; }
+.hist-table td.num { color: var(--text); font-weight: 600; }
+.hist-table .err-text { color: var(--red); font-size: 11px; max-width: 260px; overflow-wrap: anywhere; }
+.hist-table .ok { color: var(--green); }
+
+/* ---------- toast ---------- */
+.toast { position: fixed; left: 50%; bottom: 28px; z-index: 99; transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
+  max-width: min(90vw, 520px); padding: 10px 15px; border-radius: 12px; background: #17273d; border: 1px solid var(--line-2);
+  color: var(--text); box-shadow: 0 18px 45px -15px #000; font-size: 12.5px; transition: .2s; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.bad { border-color: rgba(255,114,136,.35); color: #ffabba; }
+
+@media (max-width: 800px) {
+  .wrap { width: min(100% - 28px, 1240px); }
+  .topbar { padding-top: 14px; align-items: flex-start; }
+  .sync { display: none; }
+  .hero { grid-template-columns: 1fr; gap: 22px; padding-top: 30px; }
+  .summary { grid-template-columns: repeat(4, 1fr); }
+  .stat { padding: 11px 9px; }
+  .stat .v { font-size: 21px; }
+}
+@media (max-width: 520px) {
+  .summary { grid-template-columns: repeat(2, 1fr); }
+  .brand-name small { display: none; }
+  .topbar { gap: 8px; }
+  .top-actions { gap: 6px; }
+  .btn { padding: 8px 10px; font-size: 12px; }
+  .form-grid { grid-template-columns: 1fr; }
+  .card { padding: 18px 17px 14px; }
+  .dialog { max-height: 92vh; border-radius: 18px; }
+  .dialog-head, .dialog-body { padding-left: 17px; padding-right: 17px; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="noise" aria-hidden="true"></div>
+
+<div id="boot" class="boot"><div><div class="boot-mark">R</div>正在连接雷达...</div></div>
+
+<section id="login" class="login" hidden>
+  <div class="login-card">
+    <div class="brand"><div class="brand-mark">R</div><div class="brand-name">Relay Radar<small>中转站余额雷达</small></div></div>
+    <h1>看余额，<br>不用再挨个登录。</h1>
+    <p>输入访问口令，进入你的余额总览。</p>
+    <form id="login-form" autocomplete="off">
+      <label class="field-label" for="login-password">访问口令</label>
+      <input id="login-password" class="input" type="password" placeholder="请输入口令" autocomplete="current-password" required>
+      <div id="login-error" class="login-error" role="alert"></div>
+      <button type="submit" id="login-button" class="btn primary wide" style="margin-top:14px">进入雷达&nbsp; →</button>
+    </form>
+    <div class="login-foot">一个页面 · 所有中转站余额</div>
+  </div>
+</section>
+
+<main id="app" class="wrap" hidden>
+  <header class="topbar">
+    <div class="brand"><div class="brand-mark">R</div><div class="brand-name">Relay Radar<small>中转站余额雷达</small></div></div>
+    <div class="top-actions">
+      <span id="sync-label" class="sync"></span>
+      <button id="alerts-btn" class="btn ghost" type="button">通知</button>
+      <button id="add-station-btn" class="btn ghost" type="button">＋ 新增站点</button>
+      <button id="refresh-btn" class="btn primary" type="button"><span class="refresh-icon">↻</span> 刷新全部</button>
+      <button id="settings-btn" class="btn ghost" type="button">⚙ 站点设置</button>
+      <button id="logout-btn" class="btn ghost icon-btn" type="button" title="退出登录" aria-label="退出登录">↪</button>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div>
+      <p class="eyebrow">ALL BALANCES · ONE SCREEN</p>
+      <h1>余额，<em>一眼看清。</em></h1>
+      <p class="lede">把外部中转站和你自部署的服务放在一起。自动读取，定时更新；只留下当前余额、更新时间，和需要你注意的那一张卡片。</p>
+    </div>
+    <div id="summary" class="summary" aria-label="状态摘要"></div>
+  </section>
+
+  <section class="section" aria-labelledby="external-title">
+    <div class="section-head">
+      <div class="section-title"><h2 id="external-title">外部中转站</h2><span class="en">external</span></div>
+      <p class="section-desc">用你的登录 Token 读取账户余额</p>
+    </div>
+    <div id="external-grid" class="grid"></div>
+  </section>
+
+  <section class="section" aria-labelledby="self-title">
+    <div class="section-head">
+      <div class="section-title"><h2 id="self-title">自部署服务</h2><span class="en">self-hosted</span></div>
+      <p class="section-desc">直接读取本机网关的账号积分</p>
+    </div>
+    <div id="self-grid" class="grid"></div>
+  </section>
+
+  <footer class="foot">
+    <span>Relay Radar · 只读余额，不调用模型</span>
+    <span id="poll-foot"></span>
+  </footer>
+</main>
+
+<div id="modal" class="modal" hidden>
+  <div class="scrim" data-close-modal></div>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="dialog-head">
+      <div><h3 id="modal-title"></h3><p id="modal-sub"></p></div>
+      <button class="btn ghost icon-btn" type="button" data-close-modal aria-label="关闭">✕</button>
+    </div>
+    <div id="modal-body" class="dialog-body"></div>
+    <div id="modal-foot" class="dialog-foot" hidden></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+(() => {
+  const TOKEN_KEY = "relay_radar_session";
+  let session = "";
+  try { session = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
+  let state = null;
+  let toastTimer = 0;
+  let busy = false;
+  let alertsData = null;
+  let alertEditing = null;
+  let alertAdding = false;
+
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+  const fmtNum = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const statusMeta = {
+    ok: ["正常", "ok"], low: ["余额偏低", "low"], unbound: ["未绑定", "unbound"],
+    pending: ["等待采集", "pending"], error: ["读取失败", "error"], auth: ["令牌失效", "auth"],
+    paused: ["已暂停", "paused"],
+  };
+  const adapterLetter = { bearlab: "B", tokenfree: "T", workbuddy: "W", qoder: "Q", newapi: "N", sub2api: "S" };
+  const adapterKind = {
+    bearlab: "外部中转 · BearLab", tokenfree: "外部中转 · TokenFree",
+    workbuddy: "自部署 · WorkBuddy2API", qoder: "自部署 · Qoder2API",
+    newapi: "外部中转 · NewAPI 系", sub2api: "外部中转 · Sub2API 系",
+  };
+  const balanceKicker = {
+    bearlab: "账户余额", tokenfree: "账户余额", workbuddy: "可用积分", qoder: "积分余额",
+    newapi: "账户余额", sub2api: "账户余额",
+  };
+  const accentOf = {
+    bearlab: "#ffb454", tokenfree: "#55c8ff", workbuddy: "#46dda3", qoder: "#b39cff",
+    newapi: "#ffd166", sub2api: "#6ee7ff",
+  };
+  const alertKindLabel = { bark: "Bark", telegram: "Telegram", webhook: "Webhook" };
+  const alertEventLabel = { low_enter: "首次低余额", low_remind: "持续低余额", recovered: "余额恢复", test: "测试" };
+
+  function clearSession() {
+    session = "";
+    try { localStorage.removeItem(TOKEN_KEY); } catch {}
+  }
+  function showLogin(message) {
+    $("#boot").hidden = true;
+    $("#app").hidden = true;
+    $("#login").hidden = false;
+    const err = $("#login-error");
+    if (message) { err.textContent = message; err.classList.add("show"); } else { err.textContent = ""; err.classList.remove("show"); }
+    setTimeout(() => { try { $("#login-password").focus(); } catch {} }, 40);
+  }
+  function showToast(msg, bad = false) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.classList.toggle("bad", !!bad);
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 3300);
+  }
+  async function api(path, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    if (session) headers.Authorization = "Bearer " + session;
+    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(path, { method: opts.method || "GET", headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (res.status === 401 && path !== "/api/login") { clearSession(); showLogin("会话已过期，请重新登录。"); throw new Error("unauthorized"); }
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  }
+
+  function ago(ts) {
+    if (!ts) return "尚未采集";
+    const s = Math.max(0, Date.now() / 1000 - ts);
+    if (s < 10) return "刚刚";
+    if (s < 60) return Math.floor(s) + " 秒前";
+    if (s < 3600) return Math.floor(s / 60) + " 分钟前";
+    if (s < 86400) return Math.floor(s / 3600) + " 小时前";
+    return Math.floor(s / 86400) + " 天前";
+  }
+  function clock(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    return d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" }).slice(0, 5) + " " +
+      d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  function fullClock(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    const p = n => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+  function fmtThreshold(v, unit) {
+    if (v == null) return "";
+    if (unit === "$" || unit.toUpperCase() === "USD") return "$" + fmtNum(v);
+    if (unit === "¥" || unit === "￥" || unit.toUpperCase() === "CNY") return "¥" + fmtNum(v);
+    return fmtNum(v) + (unit ? " " + unit : "");
+  }
+  function metaText(s) {
+    const m = s.meta || {};
+    if (s.status === "paused") return "监控已暂停，不参与自动采集与提醒";
+    if (s.adapter === "workbuddy" && m.accounts_total != null) {
+      let t = (m.accounts_healthy ?? 0) + " / " + m.accounts_total + " 个账号可用";
+      if (m.accounts_disabled) t += " · " + m.accounts_disabled + " 个已禁用";
+      if (m.accounts_cooling) t += " · " + m.accounts_cooling + " 个冷却中";
+      return t;
+    }
+    if (s.adapter === "qoder" && m.accounts_total != null) {
+      return (m.accounts_enabled ?? 0) + " / " + m.accounts_total + " 个账号启用";
+    }
+    if (s.module === "external") {
+      if (s.status === "unbound") return "还没有绑定登录 Token";
+      if (s.status === "error" || s.status === "auth") return s.last_ok ? "当前显示上次成功读取的余额" : "等待有效 Token 后读取余额";
+      if (s.status === "pending") return "首次采集进行中...";
+      if (s.adapter === "tokenfree" && m.points != null) return "另有 " + fmtNum(m.points) + " 积分（与账户余额分开）";
+      return "余额读取正常";
+    }
+    return "";
+  }
+  function cardHtml(s) {
+    const sm = statusMeta[s.status] || ["未知", "error"];
+    const value = s.configured && s.balance != null ? esc(s.balance_display || fmtNum(s.balance)) : null;
+    const isUnbound = s.status === "unbound";
+    const isPending = s.status === "pending" && s.balance == null;
+    const isPaused = s.status === "paused";
+    const kicker = balanceKicker[s.adapter] || "余额";
+    let valueHtml = "";
+    if (isUnbound) {
+      valueHtml = `<span class="balance dim">未绑定</span>`;
+    } else if (isPending) {
+      valueHtml = `<span class="balance dim">读取中…</span>`;
+    } else if (value != null) {
+      // The server has already formatted the unit into balance_display.
+      valueHtml = `<span class="balance">${value}</span>`;
+    } else {
+      valueHtml = `<span class="balance dim">—</span>`;
+    }
+    const error = s.error && ["error", "auth"].includes(s.status)
+      ? `<div class="card-error">${esc(s.error)}</div>` : "";
+    const threshold = s.low_threshold != null
+      ? `<div class="threshold">提醒线：低于 ${esc(fmtThreshold(s.low_threshold, s.unit))} 时标黄</div>` : "";
+    let footer = "";
+    if (isUnbound) {
+      footer = `<div class="card-foot"><span class="stamp">绑定后自动采集</span><div class="card-actions"><button class="mini-btn accent" type="button" data-act="settings">填写 Token →</button></div></div>`;
+    } else if (isPaused) {
+      footer = `<div class="card-foot"><span class="stamp">监控已暂停</span><div class="card-actions">
+        ${s.samples > 0 ? `<button class="mini-btn" type="button" data-act="history">历史</button>` : ""}
+        <button class="mini-btn" type="button" data-act="settings">设置</button>
+        <button class="mini-btn accent" type="button" data-act="enable">启用</button>
+      </div></div>`;
+    } else {
+      const stamp = s.last_attempt
+        ? `更新于 <b title="${esc(fullClock(s.last_attempt))}">${esc(ago(s.last_attempt))}</b>`
+        : "等待首次采集";
+      footer = `<div class="card-foot"><span class="stamp">${stamp}</span><div class="card-actions">
+        ${s.samples > 0 ? `<button class="mini-btn" type="button" data-act="history">历史</button>` : ""}
+        <button class="mini-btn accent" type="button" data-act="refresh">↻ 刷新</button>
+      </div></div>`;
+    }
+    return `<article class="card status-${esc(s.status)}" data-id="${esc(s.id)}" data-adapter="${esc(s.adapter)}">
+      <div class="card-top">
+        <div class="who"><div class="avatar">${esc(adapterLetter[s.adapter] || s.name.slice(0,1))}</div>
+          <div class="station-name"><h3>${esc(s.name)}</h3><span class="kind">${esc(adapterKind[s.adapter] || "")}</span></div></div>
+        <span class="pill ${sm[1]}">${esc(sm[0])}</span>
+      </div>
+      <div class="balance-box"><div class="balance-kicker">${esc(kicker)}</div>${valueHtml}</div>
+      <div class="meta">${esc(metaText(s))}</div>
+      ${threshold}${error}${footer}
+    </article>`;
+  }
+
+  function renderOverview() {
+    if (!state) return;
+    const ext = state.stations.filter(s => s.module === "external").sort((a,b) => a.id - b.id);
+    const self = state.stations.filter(s => s.module === "selfhosted").sort((a,b) => a.id - b.id);
+    $("#external-grid").innerHTML = ext.length ? ext.map(cardHtml).join("") : `<div class="empty-note">还没有外部站。</div>`;
+    $("#self-grid").innerHTML = self.length ? self.map(cardHtml).join("") : `<div class="empty-note">还没有自部署服务。</div>`;
+    const sum = state.summary || {};
+    const stats = [
+      ["已纳管", sum.total || 0, ""],
+      ["正常", sum.ok || 0, "good"],
+      ["需关注", sum.attention || 0, sum.attention ? "warn" : ""],
+      ["待处理", (sum.unbound || 0) + (sum.pending || 0) + (sum.paused || 0), ""],
+    ];
+    $("#summary").innerHTML = stats.map(x => `<div class="stat ${x[2]}"><div class="v">${esc(x[1])}</div><div class="k">${esc(x[0])}</div></div>`).join("");
+    $("#sync-label").innerHTML = state.latest_attempt_at
+      ? `上次采集 <b title="${esc(fullClock(state.latest_attempt_at))}">${esc(ago(state.latest_attempt_at))}</b>`
+      : "等待首次采集";
+    const secs = state.poll_seconds || 300;
+    $("#poll-foot").textContent = "每 " + (secs % 60 === 0 ? (secs / 60) + " 分钟" : secs + " 秒") + " 自动采集一次 · 只读接口";
+  }
+
+  async function loadOverview(silent = false) {
+    try {
+      const data = await api("/api/overview");
+      state = data;
+      $("#boot").hidden = true;
+      $("#login").hidden = true;
+      $("#app").hidden = false;
+      renderOverview();
+    } catch (e) {
+      if (!silent && !/unauthorized/.test(e.message)) showToast(e.message || "加载失败", true);
+    }
+  }
+
+  async function doRefresh(id) {
+    if (busy) return;
+    busy = true;
+    const btn = id ? null : $("#refresh-btn");
+    if (btn) { btn.disabled = true; btn.classList.add("is-spinning"); }
+    try {
+      const data = await api("/api/refresh", { method: "POST", body: id ? { id } : {} });
+      state = data; renderOverview();
+      const target = id ? data.stations.find(s => s.id === id) : null;
+      if (target && target.status === "unbound") showToast("这个站还没有填写 Token。", true);
+      else if (target && ["error", "auth"].includes(target.status)) showToast(target.error || "读取失败", true);
+      else showToast(target ? target.name + " 已刷新" : "已刷新全部站点");
+    } catch (e) { showToast(e.message || "刷新失败", true); }
+    finally {
+      busy = false;
+      if (btn) { btn.disabled = false; btn.classList.remove("is-spinning"); }
+    }
+  }
+
+  // ---------- modal ----------
+  function closeModal() {
+    $("#modal").hidden = true;
+    $("#modal-body").innerHTML = "";
+    $("#modal-foot").hidden = true;
+  }
+  function openModal(title, subtitle, bodyHtml, footHtml) {
+    $("#modal-title").textContent = title;
+    $("#modal-sub").textContent = subtitle || "";
+    $("#modal-sub").hidden = !subtitle;
+    $("#modal-body").innerHTML = bodyHtml;
+    $("#modal-foot").innerHTML = footHtml || "";
+    $("#modal-foot").hidden = !footHtml;
+    $("#modal").hidden = false;
+  }
+  function openSettings(focusId) {
+    if (!state) return;
+    const rows = state.stations.map(s => {
+      const sm = statusMeta[s.status] || ["未知", "error"];
+      const acc = accentOf[s.adapter] || "#7cc4ff";
+      let form = `<div class="form-grid">
+        <div class="form-item"><label for="thr-${s.id}">低余额提醒阈值（可选）</label>
+          <input class="input" id="thr-${s.id}" type="number" step="any" placeholder="不设提醒" value="${s.low_threshold != null ? esc(s.low_threshold) : ""}"></div>
+        <div class="form-item"><label for="unit-${s.id}">显示单位</label>
+          <input class="input" id="unit-${s.id}" type="text" maxlength="16" value="${esc(s.unit || "")}" placeholder="如 积分 / $"></div>`;
+      if (s.adapter === "bearlab" || s.adapter === "newapi") {
+        form += `<div class="form-item full"><label for="tok-${s.id}">Access Token ${s.has_token ? "· 已保存" : ""}</label>
+          <input class="input token" id="tok-${s.id}" data-field="token" type="password" autocomplete="new-password" spellcheck="false"
+            placeholder="${s.has_token ? "留空则保持当前 Token；填写则替换" : (s.adapter === "bearlab" ? "粘贴 BearLab 的 access_token" : "粘贴 access_token（Bearer 后面的部分）")}"></div>`;
+      }
+      if (s.adapter === "tokenfree" || s.adapter === "sub2api") {
+        form += `<div class="form-item"><label for="tok-${s.id}">Access Token ${s.has_token ? "· 已保存" : ""}</label>
+          <input class="input token" id="tok-${s.id}" data-field="token" type="password" autocomplete="new-password" spellcheck="false"
+            placeholder="${s.has_token ? "留空则保持不变" : (s.adapter === "tokenfree" ? "粘贴 auth_token" : "粘贴 access_token（Bearer 后面的部分）")}"></div>
+          <div class="form-item"><label for="rtok-${s.id}">Refresh Token · 可选</label>
+          <input class="input token" id="rtok-${s.id}" data-field="refresh_token" type="password" autocomplete="new-password" spellcheck="false"
+            placeholder="${s.has_refresh_token ? "已保存；留空不变" : "粘贴 refresh_token 可自动续期"}"></div>`;
+      }
+      form += `</div>`;
+      if (s.adapter === "tokenfree") {
+        form += `<p class="note" style="margin-top:10px">不想翻 F12？下载 <a class="help-link" href="/login-helper.zip" download="relay-radar-login-helper.zip">「Relay Radar 登录助手」v0.2.1 通用扩展</a>，登录任意 Sub2API / NewAPI 站点后点一下即可自动识别并导入；TokenFree 会更新当前站点。</p>`;
+      }
+      form += `<div class="inline-actions" style="margin-top:6px;margin-bottom:2px"><label class="check"><input type="checkbox" id="enabled-${s.id}" ${s.enabled ? "checked" : ""}> 启用监控与通知</label><span></span></div>`;
+      if (s.module === "external") {
+        form += `<div class="inline-actions"><span class="note" style="margin:0">只保存在服务器后端，不会再显示。</span>
+          <span>${s.has_token ? `<label class="check"><input type="checkbox" id="clear-${s.id}"> 清除已保存的 Token</label>` : ""}
+          ${!s.builtin ? `<button class="btn ghost danger" type="button" data-delete-station="${s.id}">删除站点</button>` : ""}
+          <button class="btn primary" type="button" data-save="${s.id}">保存并刷新</button></span></div>`;
+      } else {
+        form += `<div class="inline-actions"><span class="note" style="margin:0">自部署服务直接读取本地网关数据。</span>
+          <button class="btn primary" type="button" data-save="${s.id}">保存并刷新</button></div>`;
+      }
+      return `<div class="settings-row" data-setting-id="${s.id}" style="--accent:${acc}">
+        <div class="sr-head"><div class="sr-name"><span class="adot"></span>${esc(s.name)}<small>${s.module === "external" ? "外部中转站" : "自部署"}</small></div>
+          <span class="pill ${sm[1]}">${esc(sm[0])}</span></div>
+        <div class="settings-form">${form}</div>
+      </div>`;
+    }).join("");
+    const body = `<p class="note">外部站的 Token 从你浏览器里已登录的站点获取：按 F12 → Network → 找 <span class="help-code">/api/user/self</span> 或 <span class="help-code">/v1/me/points</span> 的请求 → 复制 <span class="help-code">Authorization</span> 中 Bearer 后面那串。Token 只提交到这个面板的后端，接口不会回显。</p>${rows}`;
+    openModal("站点设置", "绑定登录令牌、调整低余额提醒线。设置保存后只影响本面板。", body, "");
+    if (focusId) {
+      const row = $(`[data-setting-id="${focusId}"]`);
+      if (row) setTimeout(() => row.scrollIntoView({ block: "center" }), 40);
+    }
+  }
+  async function saveStation(id) {
+    const row = $(`[data-setting-id="${id}"]`);
+    if (!row) return;
+    const btn = $(`[data-save="${id}"]`, row);
+    const st = state.stations.find(s => s.id === id);
+    const thrRaw = $(`#thr-${id}`, row).value.trim();
+    const unit = $(`#unit-${id}`, row).value.trim();
+    const enabledEl = $(`#enabled-${id}`, row);
+    const enabled = enabledEl ? enabledEl.checked : true;
+    const body = { low_threshold: thrRaw === "" ? null : Number(thrRaw), unit, enabled };
+    if (st.module === "external") {
+      const tok = $(`#tok-${id}`, row);
+      if (tok && tok.value.trim()) body.token = tok.value.trim();
+      const rt = $(`#rtok-${id}`, row);
+      if (rt && rt.value.trim()) body.refresh_token = rt.value.trim();
+      const clr = $(`#clear-${id}`, row);
+      if (clr && clr.checked) body.clear_token = true;
+      if (!st.has_token && !(tok && tok.value.trim()) && !(clr && clr.checked)) {
+        showToast(st.name + " 还没有填写 Token。", true); return;
+      }
+    }
+    if (body.low_threshold != null && !Number.isFinite(body.low_threshold)) { showToast("提醒线必须是数字", true); return; }
+    btn.disabled = true; btn.textContent = "保存中…";
+    try {
+      await api("/api/stations/" + id, { method: "POST", body });
+      const data = enabled
+        ? await api("/api/refresh", { method: "POST", body: { id } })
+        : await api("/api/overview");
+      state = data; renderOverview(); closeModal();
+      const target = state.stations.find(s => s.id === id);
+      if (!enabled) {
+        showToast((target ? target.name : "站点") + " 已保存，监控已暂停");
+      } else if (target && ["error", "auth"].includes(target.status)) {
+        openSettings(id); // let them see the error and adjust token
+        showToast(target.error || "已保存，但读取失败", true);
+      } else if (target && target.status === "unbound") {
+        showToast("已保存设置。未绑定 Token。", true);
+      } else {
+        showToast(target ? target.name + " 已保存并刷新" : "已保存");
+      }
+    } catch (e) { showToast(e.message || "保存失败", true); btn.disabled = false; btn.textContent = "保存并刷新"; }
+  }
+
+  function chartSvg(samples, unit) {
+    const ok = samples.filter(s => s.ok && s.balance != null);
+    if (!ok.length) return `<div class="chart-empty">还没有成功的余额记录。</div>`;
+    const W = 720, H = 218, L = 56, R = 16, T = 16, B = 31;
+    const vals = ok.map(s => Number(s.balance));
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (lo === hi) { const pad = Math.max(Math.abs(lo) * 0.05, 1); lo -= pad; hi += pad; } else { const pad = (hi - lo) * .12; lo -= pad; hi += pad; }
+    const t0 = ok[0].ts, t1 = ok[ok.length - 1].ts;
+    const x = t => t1 === t0 ? L + (W - L - R) / 2 : L + (t - t0) / (t1 - t0) * (W - L - R);
+    const y = v => T + (hi - v) / (hi - lo || 1) * (H - T - B);
+    let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="余额历史曲线">`;
+    out += `<defs><linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3ddc97" stop-opacity=".23"/><stop offset="100%" stop-color="#3ddc97" stop-opacity="0"/></linearGradient></defs>`;
+    for (let i = 0; i <= 3; i++) {
+      const val = lo + (hi - lo) * (3 - i) / 3;
+      const yy = y(val);
+      out += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="rgba(148,170,205,.13)" stroke-width="1"/>`;
+      out += `<text x="${L - 8}" y="${yy + 3.5}" text-anchor="end" fill="#63758e" font-size="10">${esc(fmtNum(val))}</text>`;
+    }
+    if (ok.length > 1) {
+      const pts = ok.map(s => `${x(s.ts).toFixed(1)},${y(Number(s.balance)).toFixed(1)}`).join(" ");
+      const area = `M ${x(ok[0].ts).toFixed(1)} ${y(Number(ok[0].balance)).toFixed(1)} ` +
+        ok.slice(1).map(s => `L ${x(s.ts).toFixed(1)} ${y(Number(s.balance)).toFixed(1)} `).join("") +
+        `L ${x(ok[ok.length - 1].ts).toFixed(1)} ${H - B} L ${x(ok[0].ts).toFixed(1)} ${H - B} Z`;
+      out += `<path d="${area}" fill="url(#areaFill)"/>`;
+      out += `<polyline points="${pts}" fill="none" stroke="#3ddc97" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
+      out += ok.map(s => `<circle cx="${x(s.ts).toFixed(1)}" cy="${y(Number(s.balance)).toFixed(1)}" r="${s === ok[ok.length - 1] ? 4 : 2.2}" fill="${s === ok[ok.length - 1] ? "#070b14" : "#3ddc97"}" stroke="${s === ok[ok.length - 1] ? "#3ddc97" : "none"}" stroke-width="2"><title>${esc(fullClock(s.ts))} · ${esc(fmtNum(Number(s.balance)))}</title></circle>`).join("");
+    } else {
+      out += `<circle cx="${x(ok[0].ts)}" cy="${y(Number(ok[0].balance))}" r="4" fill="#3ddc97"/>`;
+    }
+    out += `<text x="${L}" y="${H - 8}" fill="#63758e" font-size="10">${esc(clock(t0))}</text>`;
+    if (ok.length > 1) out += `<text x="${W - R}" y="${H - 8}" text-anchor="end" fill="#63758e" font-size="10">${esc(clock(t1))}</text>`;
+    out += `</svg>`;
+    return out;
+  }
+  async function openHistory(id) {
+    try {
+      const data = await api("/api/stations/" + id + "/history");
+      const st = data.station, rows = data.samples;
+      const ok = rows.filter(r => r.ok && r.balance != null);
+      const unit = st.unit || "";
+      let val = (v) => (unit === "$" || unit.toUpperCase() === "USD") ? "$" + fmtNum(v)
+        : (unit === "¥" || unit === "￥" || unit.toUpperCase() === "CNY") ? "¥" + fmtNum(v)
+        : fmtNum(v) + (unit ? " " + unit : "");
+      let chips = `<span class="hist-chip">记录<b>${rows.length}</b></span>`;
+      if (ok.length) {
+        const vals = ok.map(r => r.balance);
+        chips += `<span class="hist-chip">当前<b>${esc(val(vals[vals.length - 1]))}</b></span>
+          <span class="hist-chip">最低<b>${esc(val(Math.min(...vals)))}</b></span>
+          <span class="hist-chip">最高<b>${esc(val(Math.max(...vals)))}</b></span>`;
+      }
+      const recent = rows.slice().reverse().slice(0, 16);
+      const table = recent.length ? `<table class="hist-table"><thead><tr><th>时间</th><th>余额</th><th>状态 / 错误</th></tr></thead><tbody>
+        ${recent.map(r => `<tr><td>${esc(clock(r.ts))}</td><td class="num">${r.ok && r.balance != null ? esc(val(r.balance)) : "—"}</td>
+          <td>${r.ok ? `<span class="ok">成功</span>` : `<span class="err-text">${esc(r.error || "读取失败")}</span>`}</td></tr>`).join("")}</tbody></table>` : "";
+      const body = `<div class="hist-summary">${chips}</div>
+        <div class="chart-card">${chartSvg(rows, unit)}</div>${table}`;
+      openModal(st.name + " · 余额历史", "每次采集都会留下一条记录；曲线只画成功的余额。", body,
+        `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
+    } catch (e) { showToast(e.message || "读取历史失败", true); }
+  }
+
+  // ---------- add station ----------
+  function readAddStationForm() {
+    return {
+      name: ($("#add-name")?.value || "").trim(),
+      adapter: $("#add-adapter")?.value || "newapi",
+      base_url: ($("#add-base")?.value || "").trim(),
+      token: ($("#add-token")?.value || "").trim(),
+      refresh_token: ($("#add-refresh")?.value || "").trim(),
+      low_threshold: ($("#add-threshold")?.value || "").trim(),
+    };
+  }
+  function syncAddAdapterFields() {
+    const sel = $("#add-adapter");
+    const wrap = $("#add-refresh-wrap");
+    if (sel && wrap) wrap.hidden = sel.value !== "sub2api";
+  }
+  function openAddStation() {
+    const body = `<p class="note">添加外部中转站。先点「测试连接」验证地址与 Token，再保存；保存后会自动首次采集。只调用只读接口，不消耗余额。</p>
+      <div class="form-grid">
+        <div class="form-item"><label for="add-adapter">站点类型</label>
+          <select class="input" id="add-adapter">
+            <option value="newapi">NewAPI 系（/api/user/self）</option>
+            <option value="sub2api">Sub2API 系（/api/v1/auth/me）</option>
+          </select></div>
+        <div class="form-item"><label for="add-name">显示名称</label>
+          <input class="input" id="add-name" type="text" maxlength="40" placeholder="例如：某中转站" autocomplete="off"></div>
+        <div class="form-item full"><label for="add-base">站点根地址</label>
+          <input class="input token" id="add-base" type="text" placeholder="https://relay.example.com" autocomplete="off" spellcheck="false"></div>
+        <div class="form-item full"><label for="add-token">Access Token</label>
+          <input class="input token" id="add-token" type="password" placeholder="粘贴 Access Token；登录助手会自动填入 Cookie JSON" autocomplete="new-password" spellcheck="false"></div>
+        <div class="form-item full" id="add-refresh-wrap" hidden><label for="add-refresh">Refresh Token · 可选（Sub2API 系）</label>
+          <input class="input token" id="add-refresh" type="password" placeholder="粘贴 refresh_token，可自动续期" autocomplete="new-password" spellcheck="false"></div>
+        <div class="form-item"><label for="add-threshold">低余额提醒线（可选）</label>
+          <input class="input" id="add-threshold" type="number" step="any" min="0" placeholder="不设提醒"></div>
+        <div class="form-item"><label>显示单位</label>
+          <div class="note" style="margin:8px 0 0">NewAPI 自动按站点配置显示 ¥ / $ / 其它；Sub2API 按 $ 显示。</div></div>
+      </div>
+      <div id="add-test-result" class="test-result" role="status"></div>
+      <div class="form-actions">
+        <button class="btn ghost" type="button" data-add-test>测试连接</button>
+        <button class="btn primary" type="button" data-add-save>保存站点</button>
+      </div>
+      <p class="note" style="margin-top:13px">地址填站点根地址，不要带 <span class="help-code">/v1</span> 或 <span class="help-code">/api/v1</span>。<br>NewAPI 系读取 <span class="help-code">/api/user/self</span> 的 quota 并按 <span class="help-code">/api/status</span> 的 quota_per_unit + 币种换算；既支持 Bearer Access Token，也支持登录助手自动填入的 <span class="help-code">{"cookie":"…","user_id":"…"}</span> 凭据。Sub2API 系读取 <span class="help-code">/api/v1/auth/me</span> 的 balance。<br>已有 <a class="help-link" href="/login-helper.zip" download="relay-radar-login-helper.zip">新版 v0.2.1 通用登录助手</a>？先登录中转站，再点扩展「读取并导入」，会自动识别类型并添加或更新站点。</p>`;
+    openModal("新增中转站", "把一个新的 NewAPI 系或 Sub2API 系外部站接入总览。", body, "");
+    setTimeout(() => { syncAddAdapterFields(); try { $("#add-name").focus(); } catch (e) {} }, 30);
+  }
+  async function testAddStation() {
+    const f = readAddStationForm();
+    const box = $("#add-test-result");
+    const btn = $("[data-add-test]");
+    box.className = "test-result show";
+    if (!f.base_url || !f.token) { box.classList.add("bad"); box.textContent = "请至少填写站点根地址和 Access Token。"; return; }
+    box.textContent = "正在测试连接…";
+    btn.disabled = true;
+    try {
+      const r = await api("/api/stations/test", { method: "POST", body: {
+        adapter: f.adapter, base_url: f.base_url, token: f.token, refresh_token: f.refresh_token } });
+      box.classList.toggle("bad", !r.ok);
+      box.textContent = r.ok ? "✓ 连接成功，读到余额：" + (r.balance_display || fmtNum(r.balance))
+        : "✕ 连接失败：" + (r.error || "未知错误");
+    } catch (e) {
+      box.classList.add("bad"); box.textContent = "✕ 测试失败：" + (e.message || "未知错误");
+    } finally { btn.disabled = false; }
+  }
+  async function saveNewStation() {
+    const f = readAddStationForm();
+    if (!f.name) { showToast("请填写显示名称", true); return; }
+    if (!f.base_url) { showToast("请填写站点根地址", true); return; }
+    if (!f.token) { showToast("请填写 Access Token", true); return; }
+    let threshold = null;
+    if (f.low_threshold !== "") {
+      threshold = Number(f.low_threshold);
+      if (!Number.isFinite(threshold) || threshold < 0) { showToast("低余额提醒线必须是非负数字", true); return; }
+    }
+    const body = { name: f.name, adapter: f.adapter, base_url: f.base_url, token: f.token, low_threshold: threshold };
+    if (f.adapter === "sub2api" && f.refresh_token) body.refresh_token = f.refresh_token;
+    const btn = $("[data-add-save]");
+    btn.disabled = true; btn.textContent = "保存中…";
+    try {
+      const res = await api("/api/stations", { method: "POST", body });
+      closeModal();
+      await doRefresh(res.id);
+    } catch (e) {
+      showToast(e.message || "添加失败", true);
+      btn.disabled = false; btn.textContent = "保存站点";
+    }
+  }
+  async function enableStation(id) {
+    try {
+      await api("/api/stations/" + id, { method: "POST", body: { enabled: true } });
+      await doRefresh(id);
+    } catch (e) { showToast(e.message || "启用失败", true); }
+  }
+  async function deleteStation(id) {
+    const st = state && state.stations.find(s => s.id === id);
+    if (!st) return;
+    if (!confirm("确定删除站点「" + st.name + "」？它的历史记录和通知状态也会删除，不可恢复。")) return;
+    try {
+      await api("/api/stations/" + id, { method: "DELETE" });
+      state = await api("/api/overview");
+      renderOverview(); closeModal();
+      showToast(st.name + " 已删除");
+    } catch (e) { showToast(e.message || "删除失败", true); }
+  }
+
+  // ---------- notification center ----------
+  function alertKindFieldsHtml(kind, editing) {
+    const keep = "留空保持已保存的设置；填写则替换";
+    return `<div class="form-item full alert-kind-fields" data-kind="bark" hidden>
+        <label for="alert-bark-url">Bark 推送地址</label>
+        <input class="input token" id="alert-bark-url" type="password" autocomplete="new-password" spellcheck="false"
+          placeholder="${editing ? keep + "：https://api.day.app/你的Key/" : "https://api.day.app/你的Key/"}"></div>
+      <div class="form-item full alert-kind-fields" data-kind="telegram" hidden>
+        <div class="form-grid">
+          <div class="form-item full"><label for="alert-telegram-token">Bot Token</label>
+            <input class="input token" id="alert-telegram-token" type="password" autocomplete="new-password" spellcheck="false"
+              placeholder="${editing ? "留空保持不变；自动检测时请重新填入" : "从 @BotFather 获取，例如 123456:ABC..."}"></div>
+          <div class="form-item full"><label for="alert-telegram-chat">Chat ID</label>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input class="input token" id="alert-telegram-chat" type="text" autocomplete="off" spellcheck="false" style="flex:1"
+                placeholder="${editing ? "留空保持不变" : "填 Bot Token 后点右侧自动检测，或手动填写数字 ID"}">
+              <button class="btn ghost" type="button" data-tg-discover style="height:38px;padding:0 12px;font-size:12px">自动检测</button>
+            </div>
+            <div id="tg-discover-result" class="test-result" role="status"></div>
+            <p class="note" style="margin:7px 0 0">先用 Telegram 打开你的 Bot 点 Start 发一条消息，再点「自动检测」；如果还没收到消息，这里会告诉你去哪个 @bot 发。</p>
+          </div>
+        </div></div>
+      <div class="form-item full alert-kind-fields" data-kind="webhook" hidden>
+        <label for="alert-webhook-url">Webhook URL（POST JSON，直连）</label>
+        <input class="input token" id="alert-webhook-url" type="password" autocomplete="new-password" spellcheck="false"
+          placeholder="${editing ? "留空保持已保存的地址" : "https://example.com/hook"}">
+        <label for="alert-webhook-headers" style="margin-top:9px">自定义 Headers · 可选</label>
+        <textarea class="input textarea short" id="alert-webhook-headers" spellcheck="false"
+          placeholder='${editing ? "留空保持已保存的 Headers" : "{\"Authorization\":\"Bearer xxx\"}"}'></textarea></div>`;
+  }
+  function renderAlertsModal() {
+    if (!alertsData) return;
+    const channels = alertsData.channels || [];
+    const logs = alertsData.logs || [];
+    const editing = alertEditing != null ? channels.find(c => c.id === alertEditing) : null;
+    if (alertEditing != null && !editing) { alertEditing = null; alertAdding = false; }
+    const showForm = alertAdding || editing;
+    const cooldownMin = Math.max(1, Math.round((alertsData.cooldown_seconds || 0) / 60));
+    let html = `<div class="alert-rule">
+      <span class="rule-chip">触发：余额 ≤ 站点提醒线</span>
+      <span class="rule-chip">持续偏低：每 ${cooldownMin} 分钟最多提醒一次</span>
+      <span class="rule-chip">恢复：通知一次</span>
+      <span class="rule-chip">失败重试：${alertsData.max_attempts || 3} 次（退避）</span>
+    </div>
+    <p class="note">提醒线在「站点设置」或「新增站点」里设置；通知在余额采集成功后异步发送，不拖慢刷新。密钥只保存在后端，不会回显。</p>`;
+    if (showForm) {
+      const isEdit = !!editing;
+      const kind = isEdit ? editing.kind : "bark";
+      html += `<div class="channel-form" data-fixed-kind="${isEdit ? esc(kind) : ""}">
+        <h4>${isEdit ? "编辑通知渠道 · " + esc(alertKindLabel[kind] || kind) : "新增通知渠道"}</h4>
+        <div class="form-grid">
+          <div class="form-item"><label for="alert-name">名称</label>
+            <input class="input" id="alert-name" type="text" maxlength="40" value="${isEdit ? esc(editing.name) : ""}" placeholder="例如：我的 Bark" autocomplete="off"></div>
+          <div class="form-item"><label>${isEdit ? "类型" : "渠道类型"}</label>
+            ${isEdit ? `<div class="input" style="display:flex;align-items:center;color:var(--muted);font-size:12.5px">${esc(alertKindLabel[kind] || kind)}</div>`
+              : `<select class="input" id="alert-kind"><option value="bark">Bark</option><option value="telegram">Telegram</option><option value="webhook">Webhook</option></select>`}</div>
+          <div class="form-item full"><label class="check"><input type="checkbox" id="alert-enabled" ${(!isEdit || editing.enabled) ? "checked" : ""}> 启用这个通知渠道</label></div>
+          ${alertKindFieldsHtml(kind, isEdit)}
+        </div>
+        <div class="form-actions">
+          <button class="btn ghost" type="button" data-alert-cancel>取消</button>
+          <button class="btn primary" type="button" data-alert-save>${isEdit ? "保存修改" : "保存渠道"}</button>
+        </div>
+      </div>`;
+    }
+    html += `<div class="subhead"><h4>通知渠道</h4><span>${channels.length} 个${showForm ? "" : ` · <button class="btn ghost" type="button" data-alert-add style="padding:5px 10px;font-size:11.5px">＋ 新增渠道</button>`}</span></div>`;
+    if (channels.length) {
+      html += channels.map(c => `<div class="channel-settings" data-alert-row="${c.id}">
+        <div class="sr-head">
+          <div class="sr-name"><span class="adot" style="--accent:${c.kind === "bark" ? "#ffd166" : c.kind === "telegram" ? "#69c9ff" : "#b39cff"}"></span>
+            ${esc(c.name)}<small>${esc(alertKindLabel[c.kind] || c.kind)}</small>
+            <span class="pill ${c.enabled ? "ok" : "paused"}">${c.enabled ? "启用" : "停用"}</span></div>
+          <div class="channel-actions">
+            <button class="mini-btn accent" type="button" data-alert-test="${c.id}">测试</button>
+            <button class="mini-btn" type="button" data-alert-edit="${c.id}">编辑</button>
+            <button class="mini-btn" type="button" data-alert-del="${c.id}">删除</button>
+          </div>
+        </div>
+        <div class="meta" style="margin-top:7px">${esc(c.summary || "")}</div>
+      </div>`).join("");
+    } else {
+      html += `<p class="note">还没有通知渠道。添加 Bark、Telegram 或 Webhook 后，余额到提醒线时就会推送。</p>`;
+    }
+    html += `<div class="subhead"><h4>最近发送记录</h4><span>最多保留最近 2000 条，展示最近 40 条</span></div>`;
+    if (logs.length) {
+      html += `<div style="overflow-x:auto"><table class="hist-table log-table"><thead><tr>
+        <th>时间</th><th>渠道</th><th>事件</th><th>站点</th><th>结果</th></tr></thead><tbody>
+        ${logs.map(l => `<tr>
+          <td>${esc(clock(l.ts))}</td>
+          <td>${esc(l.channel_name)}<br><span style="color:var(--faint);font-size:10.5px">${esc(alertKindLabel[l.channel_kind] || l.channel_kind)}</span></td>
+          <td>${esc(l.event_label || alertEventLabel[l.event] || l.event)}</td>
+          <td>${esc(l.station_name || "—")}</td>
+          <td>${l.ok ? `<span class="ok">成功</span> <span style="color:var(--faint)">· ${l.attempts} 次</span>`
+            : `<span class="err-text" title="${esc(l.error || "")}">失败 · ${l.attempts} 次${l.error ? " · " + esc(String(l.error).slice(0, 70)) : ""}</span>`}</td>
+        </tr>`).join("")}</tbody></table></div>`;
+    } else {
+      html += `<p class="note">还没有通知记录。低余额、余额恢复或测试发送后会显示在这里。</p>`;
+    }
+    openModal("通知中心", "低余额提醒、恢复通知与发送日志。", html, "");
+    setTimeout(() => syncAlertKindFields(), 0);
+  }
+  function syncAlertKindFields() {
+    const form = $(".channel-form");
+    if (!form) return;
+    const sel = $("#alert-kind", form);
+    const kind = sel ? sel.value : (form.dataset.fixedKind || "bark");
+    $$(".alert-kind-fields", form).forEach(el => { el.hidden = el.dataset.kind !== kind; });
+  }
+  async function discoverTelegramChat() {
+    const token = ($("#alert-telegram-token")?.value || "").trim();
+    const box = $("#tg-discover-result");
+    if (!box) return;
+    box.className = "test-result show";
+    if (!token) {
+      box.classList.add("bad");
+      box.textContent = "请先在上方填写 Bot Token，再点「自动检测」。";
+      return;
+    }
+    const btn = $("[data-tg-discover]");
+    if (btn) { btn.disabled = true; btn.textContent = "检测中…"; }
+    box.textContent = "正在向 Telegram 查询 Bot 信息和最近消息…";
+    try {
+      const r = await api("/api/alerts/telegram/discover", { method: "POST", body: { bot_token: token } });
+      const chats = r.chats || [];
+      const bot = r.bot || {};
+      const uname = bot.username || "你的bot";
+      if (!chats.length) {
+        box.classList.add("bad");
+        box.textContent = "已连接到 @" + uname + "，但还没有收到任何消息。\n请先在 Telegram 打开 @" + uname + " → 点 Start 或发一条消息（例如 hello），然后回来再点「自动检测」。";
+        return;
+      }
+      const inp = $("#alert-telegram-chat");
+      if (inp && !inp.value.trim()) inp.value = String(chats[0].id);
+      const buttons = chats.map(c =>
+        `<button type="button" class="mini-btn accent" data-tg-chat="${esc(c.id)}" style="border:1px solid var(--line);border-radius:8px;padding:5px 9px;margin:5px 5px 0 0">${esc(c.title)} · ${esc(c.id)}</button>`
+      ).join("");
+      box.innerHTML = "✓ 已连接 @" + esc(uname) + "，检测到 " + chats.length + " 个会话" +
+        (chats.length > 1 ? "，点击选择：" : "，已自动填入 Chat ID。") + "<div>" + buttons + "</div>";
+    } catch (e) {
+      box.classList.add("bad");
+      box.textContent = e.message || "自动检测失败";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "自动检测"; }
+    }
+  }
+  async function reloadAlerts() {
+    try {
+      alertsData = await api("/api/alerts");
+      renderAlertsModal();
+    } catch (e) {
+      if (!/unauthorized/.test(e.message)) showToast(e.message || "读取通知配置失败", true);
+    }
+  }
+  function openAlerts() {
+    alertsData = null; alertEditing = null; alertAdding = false;
+    openModal("通知中心", "低余额提醒、恢复通知与发送日志。", `<div class="empty-note">正在加载通知中心…</div>`, "");
+    reloadAlerts();
+  }
+  async function saveAlertChannel() {
+    const form = $(".channel-form");
+    if (!form) return;
+    const isEdit = alertEditing != null;
+    const editingChannel = isEdit ? (alertsData.channels || []).find(c => c.id === alertEditing) : null;
+    const kind = isEdit && editingChannel ? editingChannel.kind : ($("#alert-kind")?.value || "bark");
+    const name = ($("#alert-name")?.value || "").trim();
+    const enabled = !!$("#alert-enabled")?.checked;
+    const val = id => ($("#" + id)?.value || "").trim();
+    if (!name) { showToast("请填写通知渠道名称", true); return; }
+    const cfg = {};
+    if (kind === "bark") {
+      const url = val("alert-bark-url"); if (url) cfg.url = url;
+      if (!isEdit && !url) { showToast("请填写 Bark 推送地址", true); return; }
+    } else if (kind === "telegram") {
+      const bot = val("alert-telegram-token"), chat = val("alert-telegram-chat");
+      if (bot) cfg.bot_token = bot; if (chat) cfg.chat_id = chat;
+      if (!isEdit && (!bot || !chat)) { showToast("请填写 Telegram Bot Token 和 Chat ID", true); return; }
+    } else if (kind === "webhook") {
+      const url = val("alert-webhook-url"), headers = val("alert-webhook-headers");
+      if (url) cfg.url = url; if (headers) cfg.headers = headers;
+      if (!isEdit && !url) { showToast("请填写 Webhook URL", true); return; }
+    }
+    const btn = $("[data-alert-save]");
+    if (btn) { btn.disabled = true; btn.textContent = "保存中…"; }
+    try {
+      if (isEdit) {
+        await api("/api/alerts/channels/" + alertEditing, { method: "POST", body: { name, enabled, config: cfg } });
+      } else {
+        await api("/api/alerts/channels", { method: "POST", body: { name, kind, enabled, config: cfg } });
+      }
+      alertEditing = null; alertAdding = false;
+      await reloadAlerts();
+      showToast("通知渠道已保存");
+    } catch (e) {
+      showToast(e.message || "保存通知渠道失败", true);
+      if (btn) { btn.disabled = false; btn.textContent = isEdit ? "保存修改" : "保存渠道"; }
+    }
+  }
+  async function testAlertChannel(id) {
+    const btn = $(`[data-alert-test="${id}"]`);
+    if (btn) { btn.disabled = true; btn.textContent = "发送中…"; }
+    showToast("正在发送测试通知…");
+    try {
+      const r = await api("/api/alerts/channels/" + id + "/test", { method: "POST", body: {} });
+      await reloadAlerts();
+      if (r.ok) showToast("测试通知已发送" + (r.attempts > 1 ? "（重试 " + r.attempts + " 次）" : ""));
+      else showToast("测试发送失败（" + r.attempts + " 次）：" + (r.error || "未知错误"), true);
+    } catch (e) {
+      showToast(e.message || "测试发送失败", true);
+      if (btn) { btn.disabled = false; btn.textContent = "测试"; }
+    }
+  }
+  async function deleteAlertChannel(id) {
+    const ch = alertsData && (alertsData.channels || []).find(c => c.id === id);
+    if (!ch) return;
+    if (!confirm("确定删除通知渠道「" + ch.name + "」？已有发送记录会保留。")) return;
+    try {
+      await api("/api/alerts/channels/" + id, { method: "DELETE" });
+      if (alertEditing === id) alertEditing = null;
+      await reloadAlerts();
+      showToast("通知渠道已删除");
+    } catch (e) { showToast(e.message || "删除通知渠道失败", true); }
+  }
+
+  // ---------- events ----------
+  $("#login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pw = $("#login-password").value;
+    if (!pw) return;
+    const err = $("#login-error"); err.classList.remove("show");
+    const btn = $("#login-button"); btn.disabled = true; btn.textContent = "验证中...";
+    try {
+      const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "登录失败");
+      session = data.token || "";
+      try { localStorage.setItem(TOKEN_KEY, session); } catch {}
+      $("#login-password").value = "";
+      btn.textContent = "进入雷达 →";
+      await loadOverview();
+    } catch (ex) {
+      err.textContent = ex.message || "登录失败"; err.classList.add("show");
+    } finally { btn.disabled = false; }
+  });
+  $("#logout-btn").addEventListener("click", async () => {
+    try { await api("/api/logout", { method: "POST" }); } catch {}
+    clearSession(); closeModal(); showLogin();
+  });
+  $("#refresh-btn").addEventListener("click", () => doRefresh(null));
+  $("#settings-btn").addEventListener("click", () => openSettings());
+  $("#add-station-btn").addEventListener("click", () => openAddStation());
+  $("#alerts-btn").addEventListener("click", () => openAlerts());
+  for (const id of ["external-grid", "self-grid"]) {
+    $("#" + id).addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-act]"); if (!btn) return;
+      const card = btn.closest("[data-id]"); if (!card) return;
+      const sid = Number(card.dataset.id);
+      const act = btn.dataset.act;
+      if (act === "refresh") doRefresh(sid);
+      else if (act === "history") openHistory(sid);
+      else if (act === "settings") openSettings(sid);
+      else if (act === "enable") enableStation(sid);
+    });
+  }
+  $("#modal-body").addEventListener("click", (e) => {
+    const save = e.target.closest("[data-save]");
+    if (save) { saveStation(Number(save.dataset.save)); return; }
+    const del = e.target.closest("[data-delete-station]");
+    if (del) { deleteStation(Number(del.dataset.deleteStation)); return; }
+    if (e.target.closest("[data-add-test]")) { testAddStation(); return; }
+    if (e.target.closest("[data-add-save]")) { saveNewStation(); return; }
+    if (e.target.closest("[data-alert-add]")) { alertEditing = null; alertAdding = true; renderAlertsModal(); return; }
+    const editBtn = e.target.closest("[data-alert-edit]");
+    if (editBtn) { alertEditing = Number(editBtn.dataset.alertEdit); alertAdding = false; renderAlertsModal(); return; }
+    if (e.target.closest("[data-alert-cancel]")) { alertEditing = null; alertAdding = false; renderAlertsModal(); return; }
+    if (e.target.closest("[data-alert-save]")) { saveAlertChannel(); return; }
+    const testBtn = e.target.closest("[data-alert-test]");
+    if (testBtn) { testAlertChannel(Number(testBtn.dataset.alertTest)); return; }
+    const delBtn = e.target.closest("[data-alert-del]");
+    if (delBtn) { deleteAlertChannel(Number(delBtn.dataset.alertDel)); return; }
+    if (e.target.closest("[data-tg-discover]")) { discoverTelegramChat(); return; }
+    const tgChat = e.target.closest("[data-tg-chat]");
+    if (tgChat) {
+      const inp = $("#alert-telegram-chat");
+      if (inp) { inp.value = tgChat.dataset.tgChat; showToast("已填入 Chat ID：" + tgChat.dataset.tgChat); }
+      return;
+    }
+    if (e.target.closest("[data-close-modal]")) closeModal();
+  });
+  $("#modal-body").addEventListener("change", (e) => {
+    if (e.target.id === "add-adapter") syncAddAdapterFields();
+    else if (e.target.id === "alert-kind") syncAlertKindFields();
+  });
+  $("#modal-foot").addEventListener("click", (e) => { if (e.target.closest("[data-close-modal]")) closeModal(); });
+  document.addEventListener("click", (e) => { if (e.target.closest("[data-close-modal]")) closeModal(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#modal").hidden) closeModal(); });
+
+  // ---------- boot ----------
+  if (session) loadOverview().catch(() => showLogin()); else showLogin();
+  // Keep the grid in sync with background collections without hammering the API.
+  setInterval(() => { if (session && !document.hidden) loadOverview(true); }, 30000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && session) loadOverview(true); });
+})();
+</script>
+</body>
+</html>

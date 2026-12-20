@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay Radar 登录助手</title>
+<style>
+:root {
+  --bg:#080e19; --line:rgba(148,170,205,.2); --text:#edf4ff;
+  --muted:#8ea3bd; --faint:#61748e; --green:#3ddc97; --red:#ff7d91;
+}
+* { box-sizing:border-box; }
+body { width:382px; margin:0; color:var(--text); font:13px/1.6 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  background:radial-gradient(380px 260px at 90% -5%, rgba(61,220,151,.16), transparent 65%), var(--bg); }
+.wrap { padding:17px 16px 15px; }
+.head { display:flex; align-items:center; gap:9px; margin-bottom:12px; }
+.mark { width:32px; height:32px; border-radius:10px; display:grid; place-items:center; font-weight:900; color:#031810;
+  background:linear-gradient(145deg,#a6f5d4,#3ddc97 55%,#25b98b); box-shadow:0 8px 20px -8px rgba(61,220,151,.7); }
+.head b { font-size:14px; letter-spacing:.1px; }
+.head small { display:block; color:var(--faint); font-size:10px; font-weight:400; margin-top:1px; }
+h1 { margin:0 0 4px; font-size:17px; line-height:1.35; font-weight:720; }
+p { margin:0 0 11px; color:var(--muted); font-size:12px; line-height:1.65; }
+.field { display:block; margin-bottom:8px; }
+.field span { display:block; color:var(--faint); font-size:11px; margin-bottom:4px; }
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+input[type=text],input[type=password],select { width:100%; height:34px; border-radius:9px; border:1px solid var(--line); background:#091322;
+  color:var(--text); padding:0 9px; font:12px/1.4 ui-monospace,Consolas,monospace; outline:none; }
+select { font-family:inherit; }
+input:focus,select:focus { border-color:rgba(61,220,151,.75); box-shadow:0 0 0 3px rgba(61,220,151,.1); }
+.input::placeholder { color:#52627a; }
+.check { display:flex; align-items:center; gap:6px; color:var(--faint); font-size:11px; margin:2px 0 11px; cursor:pointer; }
+.check input { accent-color:var(--green); margin:0; }
+.buttons { display:grid; grid-template-columns:1fr 1.15fr; gap:8px; margin-top:3px; }
+button { height:36px; border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.04); color:var(--text);
+  font:600 12px/1.4 inherit; cursor:pointer; }
+button:hover { background:rgba(255,255,255,.08); }
+button.primary { border-color:transparent; color:#031911; background:linear-gradient(145deg,#9af1cd,#3ddc97 55%,#25b98b); font-weight:750; }
+button:disabled { opacity:.55; cursor:default; }
+.status { display:none; margin-top:11px; padding:9px 10px; border-radius:10px; font-size:11.5px; line-height:1.65; background:rgba(61,220,151,.08);
+  border:1px solid rgba(61,220,151,.2); color:#b9f5dd; overflow-wrap:anywhere; white-space:pre-line; }
+.status.show { display:block; }
+.status.bad { background:rgba(255,125,145,.08); border-color:rgba(255,125,145,.25); color:#ffb6c2; }
+.hint { margin-top:12px; padding-top:10px; border-top:1px solid var(--line); color:var(--faint); font-size:10.5px; line-height:1.7; }
+.hint code { color:var(--muted); font-family:ui-monospace,Consolas,monospace; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head"><div class="mark">R</div><div><b>Relay Radar</b><small>登录助手 v0.2.1 · 通用版 NewAPI / Sub2API</small></div></div>
+  <h1>登录一次，自动识别并导入令牌</h1>
+  <p>你在中转站正常登录后，扩展读取该站登录凭据并直接提交到你的 Relay Radar，自动添加或更新站点。</p>
+
+  <label class="field"><span>Relay Radar 面板地址</span><input id="panel" type="text" spellcheck="false" autocomplete="off" placeholder="http://你的服务器地址:18700"></label>
+  <label class="field"><span>面板访问口令</span><input id="pass" type="password" spellcheck="false" autocomplete="off" placeholder="填写你登录 Relay Radar 用的口令"></label>
+
+  <label class="field"><span>中转站地址（先登录它）</span><input id="site" type="text" spellcheck="false" autocomplete="off" placeholder="https://你的中转站/"></label>
+  <div class="grid2">
+    <label class="field"><span>站点类型</span><select id="type">
+      <option value="auto">自动识别</option>
+      <option value="sub2api">Sub2API 系</option>
+      <option value="newapi">NewAPI 系</option>
+    </select></label>
+    <label class="field"><span>新站点名称 · 可选</span><input id="name" type="text" maxlength="40" spellcheck="false" autocomplete="off" placeholder="留空自动命名"></label>
+  </div>
+  <label class="field"><span>NewAPI 用户 ID · 可选（自动识别失败时填）</span><input id="uid" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="数字 ID，例如 1234"></label>
+  <label class="check"><input id="remember" type="checkbox" checked> 在这个浏览器里记住面板口令与站点设置（不保存令牌）</label>
+
+  <div class="buttons">
+    <button id="open" type="button">① 打开站点登录</button>
+    <button id="import" class="primary" type="button">② 读取并导入</button>
+  </div>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+  <div class="hint">流程：先点左边打开站点并完成登录 → 回来点右边。<br>
+  Sub2API 系读取 <code>auth_token</code> / <code>refresh_token</code>；NewAPI 系读取登录 Cookie 与用户 ID（需要时通过站内刷新接口获取），并交由 Relay Radar 后端验证、换算。<br>
+  首次使用会请求访问该站点的权限。令牌不保存在扩展里，只会发给你的面板后端；面板口令仅在勾选“记住”时保存在本浏览器。</div>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,1802 @@
+#!/usr/bin/env python3
+"""Relay Radar — one page to see balances of your AI relay stations.
+
+Stdlib-only Python 3.10+ service. SQLite stores stations, encrypted-at-rest-not-
+included tokens (file permissions are the boundary for this single-user MVP),
+sessions and balance samples.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import mimetypes
+import os
+import queue
+import re
+import secrets
+import socket
+import sqlite3
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs, quote
+
+APP_DIR = Path(__file__).resolve().parent
+STATIC_DIR = APP_DIR / "static"
+DATA_DIR = Path(os.environ.get("RELAY_RADAR_DATA_DIR", str(APP_DIR / "data")))
+DB_PATH = DATA_DIR / "relay_radar.db"
+HOST = os.environ.get("RELAY_RADAR_HOST", "0.0.0.0")
+PORT = int(os.environ.get("RELAY_RADAR_PORT", "18700"))
+PANEL_PASSWORD = os.environ.get("RELAY_RADAR_PASSWORD", "")
+POLL_SECONDS = max(60, int(os.environ.get("RELAY_RADAR_POLL_SECONDS", "300")))
+PROXY = os.environ.get("RELAY_RADAR_PROXY", "http://127.0.0.1:7890").strip()
+WB_CONFIG = Path(os.environ.get("RELAY_RADAR_WB_CONFIG", "/opt/workbuddy2api-panel/config.json"))
+WB_URL = os.environ.get("RELAY_RADAR_WB_URL", "http://127.0.0.1:7863").rstrip("/")
+QODER_ACCOUNTS_DIR = Path(os.environ.get("RELAY_RADAR_QODER_ACCOUNTS", "/opt/qoder2api-hub/accounts"))
+QODER_PING = os.environ.get("RELAY_RADAR_QODER_PING", "http://127.0.0.1:8790/ping")
+SESSION_TTL = 14 * 24 * 3600
+ALERT_COOLDOWN_SECONDS = max(0, int(os.environ.get("RELAY_RADAR_ALERT_COOLDOWN_SECONDS", "3600")))
+ALERT_MAX_ATTEMPTS = 3
+ALERT_RETRY_BASE_SECONDS = max(0.0, float(os.environ.get("RELAY_RADAR_ALERT_RETRY_BASE_SECONDS", "0.5")))
+EXTERNAL_HTTP_ATTEMPTS = max(1, int(os.environ.get("RELAY_RADAR_NET_RETRIES", "3")))
+EXTERNAL_HTTP_BACKOFF_SECONDS = max(0.0, float(os.environ.get("RELAY_RADAR_NET_RETRY_BASE", "0.8")))
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
+REFRESH_LOCK = threading.Lock()
+STOP = threading.Event()
+ALERT_QUEUE: "queue.Queue[dict]" = queue.Queue()
+
+
+# --------------------------------------------------------------------------
+# storage
+# --------------------------------------------------------------------------
+
+SEEDS = [
+    # adapter, module, name, base_url, unit, sort
+    ("bearlab", "external", "BearLab", "https://bearlab.ai", "¥", 10),
+    ("tokenfree", "external", "TokenFree", "https://tokenfree.dev", "$", 20),
+    ("workbuddy", "selfhosted", "WorkBuddy2API", "http://127.0.0.1:7863", "积分", 30),
+    ("qoder", "selfhosted", "Qoder2API", "http://127.0.0.1:8790", "积分", 40),
+]
+
+BUILTIN_ADAPTERS = {"bearlab", "tokenfree", "workbuddy", "qoder"}
+TOKEN_ADAPTERS = {"bearlab", "tokenfree", "newapi", "sub2api"}
+GENERIC_ADAPTERS = ("newapi", "sub2api")
+
+STATIONS_DDL = """
+CREATE TABLE IF NOT EXISTS stations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  adapter TEXT NOT NULL,
+  module TEXT NOT NULL,
+  name TEXT NOT NULL,
+  base_url TEXT NOT NULL DEFAULT '',
+  token TEXT NOT NULL DEFAULT '',
+  refresh_token TEXT NOT NULL DEFAULT '',
+  unit TEXT NOT NULL DEFAULT '',
+  low_threshold REAL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  sort INTEGER NOT NULL DEFAULT 0,
+  builtin INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)
+"""
+
+SCHEMA = STATIONS_DDL + """;
+CREATE TABLE IF NOT EXISTS samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  balance REAL,
+  detail TEXT,
+  error TEXT,
+  error_kind TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_samples_station_id ON samples(station_id, id DESC);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alert_channels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  config TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alert_state (
+  station_id INTEGER NOT NULL,
+  channel_id INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ok',
+  last_notified_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (station_id, channel_id)
+);
+CREATE TABLE IF NOT EXISTS alert_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  channel_id INTEGER,
+  channel_name TEXT NOT NULL,
+  channel_kind TEXT NOT NULL,
+  event TEXT NOT NULL,
+  station_id INTEGER,
+  station_name TEXT,
+  title TEXT,
+  ok INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 1,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_alert_logs_id ON alert_logs(id DESC);
+"""
+
+
+def db() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH), timeout=20)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(DATA_DIR, 0o700)
+    except OSError:
+        pass
+    conn = db()
+    conn.executescript(SCHEMA)
+    # v0.1 had `adapter UNIQUE` (one row per adapter). Generic NewAPI/Sub2API
+    # stations need many rows per adapter, so rebuild once and add `builtin`.
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(stations)").fetchall()]
+    if "builtin" not in cols:
+        old_rows = [dict(r) for r in conn.execute("SELECT * FROM stations").fetchall()]
+        conn.executescript(
+            """
+            BEGIN;
+            ALTER TABLE stations RENAME TO stations_legacy;
+            """ + STATIONS_DDL + """;
+            INSERT INTO stations(id,adapter,module,name,base_url,token,refresh_token,unit,
+                                 low_threshold,enabled,sort,builtin,created_at,updated_at)
+            SELECT id,adapter,module,name,base_url,token,refresh_token,unit,
+                   low_threshold,enabled,sort,0,created_at,updated_at FROM stations_legacy;
+            DROP TABLE stations_legacy;
+            COMMIT;
+            """
+        )
+        conn.execute("DELETE FROM sqlite_sequence WHERE name='stations_legacy'")
+        for row in old_rows:
+            if row["adapter"] in BUILTIN_ADAPTERS:
+                conn.execute("UPDATE stations SET builtin=1 WHERE id=?", (row["id"],))
+        conn.commit()
+    conn.execute(
+        "UPDATE stations SET builtin=1 WHERE builtin=0 AND adapter IN (%s)" %
+        ",".join("?" for _ in BUILTIN_ADAPTERS),
+        tuple(sorted(BUILTIN_ADAPTERS)),
+    )
+    now = int(time.time())
+    for adapter, module, name, base_url, unit, sort in SEEDS:
+        exists = conn.execute(
+            "SELECT 1 FROM stations WHERE adapter=? AND builtin=1", (adapter,)
+        ).fetchone()
+        if not exists:
+            conn.execute(
+                "INSERT INTO stations(adapter,module,name,base_url,unit,sort,builtin,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,1,?,?)",
+                (adapter, module, name, base_url, unit, sort, now, now),
+            )
+    conn.commit()
+    conn.close()
+    try:
+        os.chmod(DB_PATH, 0o600)
+    except OSError:
+        pass
+
+
+def station_by_id(conn: sqlite3.Connection, sid: int):
+    return conn.execute("SELECT * FROM stations WHERE id=?", (sid,)).fetchone()
+
+
+def station_by_adapter(conn: sqlite3.Connection, adapter: str):
+    return conn.execute("SELECT * FROM stations WHERE adapter=? ORDER BY builtin DESC,id LIMIT 1", (adapter,)).fetchone()
+
+
+# --------------------------------------------------------------------------
+# parsing helpers
+# --------------------------------------------------------------------------
+
+class AdapterError(Exception):
+    def __init__(self, message: str, kind: str = "error", status: int | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
+
+
+def _norm_key(k: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(k).lower())
+
+
+def _parse_number(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        s = v.strip().replace(",", "")
+        m = re.fullmatch(r"(?:[$¥￥]\s*)?(-?\d+(?:\.\d+)?)\s*(?:USD|usd|元|人民币|积分|点)?", s)
+        if m:
+            return float(m.group(1))
+    return None
+
+
+def _find_number(obj, candidates, max_depth=5):
+    """Return (number, dotted_path) for the first matching key in priority order."""
+    targets = [_norm_key(k) for k in candidates]
+    found = {}
+    def walk(o, path, depth):
+        if depth > max_depth:
+            return
+        if isinstance(o, dict):
+            for k, v in o.items():
+                nk = _norm_key(k)
+                if nk in targets and nk not in found:
+                    n = _parse_number(v)
+                    if n is not None:
+                        found[nk] = (n, ".".join(str(x) for x in path + [k]))
+                if isinstance(v, (dict, list)):
+                    walk(v, path + [k], depth + 1)
+        elif isinstance(o, list):
+            for i, v in enumerate(o[:20]):
+                if isinstance(v, (dict, list)):
+                    walk(v, path + [i], depth + 1)
+    walk(obj, [], 0)
+    for t in targets:
+        if t in found:
+            return found[t]
+    return None
+
+
+def _unwrap(obj):
+    """Pull the most meaningful payload out of common API envelopes."""
+    if isinstance(obj, dict):
+        for key in ("data", "result", "payload"):
+            v = obj.get(key)
+            if isinstance(v, (dict, list)):
+                return v
+    return obj
+
+
+def _top_keys(obj):
+    if isinstance(obj, dict):
+        return ", ".join(str(k) for k in list(obj.keys())[:12])
+    return type(obj).__name__
+
+
+# --------------------------------------------------------------------------
+# network
+# --------------------------------------------------------------------------
+
+def _opener(use_proxy: bool):
+    if use_proxy and PROXY:
+        handler = urllib.request.ProxyHandler({"http": PROXY, "https": PROXY})
+    else:
+        handler = urllib.request.ProxyHandler({})
+    return urllib.request.build_opener(handler)
+
+
+def _http_json_once(url: str, token: str | None = None, *, use_proxy: bool = False,
+                    timeout: float = 20, method: str = "GET", body=None,
+                    extra_headers: dict | None = None):
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "User-Agent": UA,
+    }
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if extra_headers:
+        headers.update(extra_headers)
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with _opener(use_proxy).open(req, timeout=timeout) as resp:
+            raw = resp.read(5 * 1024 * 1024)
+            charset = resp.headers.get_content_charset() or "utf-8"
+            text = raw.decode(charset, "replace")
+    except urllib.error.HTTPError as e:
+        try:
+            err_body = e.read(1000).decode("utf-8", "replace")
+        except Exception:
+            err_body = ""
+        status = e.code
+        kind = "auth" if status in (401, 403) else "rate" if status == 429 else "error"
+        msg = {
+            "auth": "登录已失效或 Token 无效（HTTP %d），请重新填写 Token" % status,
+            "rate": "站点限流（HTTP 429），稍后再试",
+            "error": "站点请求失败（HTTP %d）" % status,
+        }[kind]
+        raise AdapterError(msg, kind, status) from None
+    except (urllib.error.URLError, socket.timeout, TimeoutError) as e:
+        reason = getattr(e, "reason", e)
+        raise AdapterError("网络请求失败：%s" % str(reason)[:160], "network") from None
+    except Exception as e:
+        raise AdapterError("请求异常：%s" % type(e).__name__, "network") from None
+    try:
+        return json.loads(text)
+    except Exception:
+        raise AdapterError("站点返回的不是 JSON（前 120 字符：%s）" % text[:120].replace("\n", " "), "parse") from None
+
+
+def http_json(url: str, token: str | None = None, *, use_proxy: bool = False,
+              timeout: float = 20, method: str = "GET", body=None,
+              extra_headers: dict | None = None, retries: int | None = None):
+    """JSON GET helper with short exponential retry for proxied reads.
+
+    The sing-box urltest group occasionally keeps a failing node for a few
+    seconds; one reset/timeout should not turn the station card red.
+    Non-GET requests (e.g. refresh-token POST) are not retried here.
+    """
+    attempts = retries
+    if attempts is None:
+        attempts = EXTERNAL_HTTP_ATTEMPTS if (use_proxy and method.upper() == "GET") else 1
+    attempts = max(1, int(attempts))
+    last_err = None
+    for attempt in range(attempts):
+        try:
+            return _http_json_once(url, token, use_proxy=use_proxy, timeout=timeout,
+                                   method=method, body=body, extra_headers=extra_headers)
+        except AdapterError as e:
+            if e.kind != "network" or attempt >= attempts - 1:
+                raise
+            last_err = e
+            delay = EXTERNAL_HTTP_BACKOFF_SECONDS * (2 ** attempt)
+            print("[net-retry] attempt %d/%d failed (%s); retry in %.1fs" %
+                  (attempt + 1, attempts, str(e)[:90], delay), flush=True)
+            if delay > 0:
+                time.sleep(delay)
+    raise last_err if last_err else AdapterError("网络请求失败", "network")
+
+
+def _clean_token(value: str) -> str:
+    v = (value or "").strip()
+    if v.lower().startswith("bearer "):
+        v = v[7:].strip()
+    return v
+
+
+# --------------------------------------------------------------------------
+# collectors
+# --------------------------------------------------------------------------
+
+BALANCE_KEYS = [
+    "balance", "available_balance", "availableBalance", "remaining_balance",
+    "remainingBalance", "wallet_balance", "walletBalance", "remaining_credit",
+    "remainingCredit", "credit", "credits", "remaining", "remaining_quota",
+]
+
+
+def normalize_site_url(raw, adapter: str = "") -> str:
+    u = str(raw or "").strip().rstrip("/")
+    p = urlparse(u)
+    if p.scheme not in ("http", "https") or not p.netloc:
+        raise AdapterError("站点地址需以 http:// 或 https:// 开头", "input")
+    if adapter == "sub2api" and u.endswith("/api/v1"):
+        u = u[:-7].rstrip("/")
+    return u
+
+
+def _newapi_currency(quota: float, cfg: dict):
+    """Mirror a NewAPI-style frontend's quota -> displayed money conversion."""
+    if not isinstance(cfg, dict):
+        cfg = {}
+    qpu = _parse_number(cfg.get("quota_per_unit")) or 500000.0
+    dtype = str(cfg.get("quota_display_type") or "USD").upper()
+    usd_rate = _parse_number(cfg.get("usd_exchange_rate")) or 1.0
+    rate = usd_rate
+    if dtype == "CNY":
+        balance, display_unit = quota / qpu * usd_rate, "¥"
+    elif dtype == "CUSTOM":
+        rate = _parse_number(cfg.get("custom_currency_exchange_rate")) or 1.0
+        balance = quota / qpu * rate
+        display_unit = str(cfg.get("custom_currency_symbol") or "¤").strip()[:8] or "¤"
+    elif dtype == "TOKENS":
+        balance, display_unit = quota, "Tokens"
+    else:
+        balance, display_unit = quota / qpu, "$"
+    return balance, display_unit, {
+        "raw_quota": quota, "quota_per_unit": qpu, "display_type": dtype,
+        "display_unit": display_unit, "exchange_rate": rate,
+    }
+
+
+def collect_bearlab(st):
+    token = _clean_token(st["token"])
+    if not token:
+        raise AdapterError("尚未绑定 Access Token", "unbound")
+    base = normalize_site_url(st["base_url"] or "https://bearlab.ai")
+    headers = {"Referer": base + "/"}
+    # Preferred endpoint: the dedicated balance endpoint used by BearLab's own UI.
+    data = http_json(base + "/api/user/self/balance", token, use_proxy=True, extra_headers=headers)
+    payload = _unwrap(data)
+    quota = None
+    path = ""
+    if isinstance(payload, dict):
+        for key in ("quota", "balance"):
+            if key in payload:
+                n = _parse_number(payload.get(key))
+                if n is not None:
+                    quota, path = n, "data." + key
+                    break
+    if quota is None:
+        found = _find_number(data, BALANCE_KEYS + ["quota"])
+        if found:
+            quota, path = found
+    if quota is None:
+        raise AdapterError("接口已连通，但未识别余额字段（顶层字段：%s）" % _top_keys(payload), "parse")
+
+    status = http_json(base + "/api/status", None, use_proxy=True, timeout=15,
+                       extra_headers={"Referer": base + "/"})
+    balance, display_unit, meta = _newapi_currency(quota, _unwrap(status))
+    detail = {"source": "balance", "field": path}
+    detail.update(meta)
+    return balance, detail, display_unit
+
+
+def _sub2api_refresh(st):
+    """Use a Sub2API-style refresh_token to obtain a fresh access token."""
+    rt = _clean_token(st["refresh_token"])
+    if not rt:
+        return None
+    base = normalize_site_url(st["base_url"] or "https://tokenfree.dev", "sub2api")
+    try:
+        resp = http_json(base + "/api/v1/auth/refresh", None, use_proxy=True, method="POST",
+                         body={"refresh_token": rt})
+    except AdapterError:
+        return None
+    data = resp.get("data") if isinstance(resp, dict) else None
+    if not isinstance(data, dict):
+        return None
+    at = data.get("access_token")
+    if not at:
+        return None
+    new_rt = data.get("refresh_token") or rt
+    conn = db()
+    conn.execute("UPDATE stations SET token=?, refresh_token=?, updated_at=? WHERE id=?",
+                 (at, new_rt, int(time.time()), st["id"]))
+    conn.commit()
+    conn.close()
+    return at
+
+
+def _sub2api_collect(st):
+    token = _clean_token(st["token"])
+    if not token:
+        raise AdapterError("尚未绑定 Access Token", "unbound")
+    base = normalize_site_url(st["base_url"] or "https://tokenfree.dev", "sub2api")
+    url = base + "/api/v1/auth/me"
+    try:
+        data = http_json(url, token, use_proxy=True, extra_headers={"Referer": base + "/dashboard"})
+    except AdapterError as e:
+        if e.kind == "auth" and _clean_token(st["refresh_token"]):
+            new_tok = _sub2api_refresh(st)
+            if new_tok:
+                data = http_json(url, new_tok, use_proxy=True, extra_headers={"Referer": base + "/dashboard"})
+            else:
+                raise
+        else:
+            raise
+    payload = _unwrap(data)
+    balance = _parse_number(payload.get("balance")) if isinstance(payload, dict) else None
+    if balance is None:
+        raise AdapterError("接口已连通，但未识别账户余额字段（顶层字段：%s）" % _top_keys(payload), "parse")
+    return balance, {"source": "auth_me", "field": "data.balance"}
+
+
+def collect_tokenfree(st):
+    balance, detail = _sub2api_collect(st)
+    base = normalize_site_url(st["base_url"] or "https://tokenfree.dev", "sub2api")
+    token = _clean_token(st["token"])
+    points = None
+    if token:
+        try:
+            pts = http_json(base + "/lotteryd/v1/me/points", token, use_proxy=True, timeout=15,
+                            extra_headers={"Referer": base + "/dashboard"})
+            pts_payload = _unwrap(pts)
+            if isinstance(pts_payload, dict):
+                points = _parse_number(pts_payload.get("balance"))
+        except AdapterError:
+            points = None
+    detail["points"] = points
+    return balance, detail
+
+
+def collect_newapi(st):
+    """Generic NewAPI-style station using a Bearer access token.
+
+    Reads `/api/status` for quota_per_unit + display currency, then
+    `/api/user/self` for `quota`. Unlike Upstream Hub, this mirrors CNY
+    and custom-currency display so amounts match the site.
+    """
+    raw_token = str(st["token"] or "").strip()
+    if not raw_token:
+        raise AdapterError("尚未绑定 Access Token", "unbound")
+    base = normalize_site_url(st["base_url"], "newapi")
+    headers = {"Referer": base + "/"}
+    status = http_json(base + "/api/status", None, use_proxy=True, timeout=15, extra_headers=headers)
+    # NewAPI-family stations accept either a Bearer access token, or a browser
+    # session credential JSON: {"cookie":"...", "user_id":"..."} (the format
+    # produced by Relay Radar Login Helper for cookie-authenticated deployments).
+    auth_headers = {"Referer": base + "/"}
+    auth_mode = "bearer"
+    if raw_token.startswith("{"):
+        try:
+            cred = json.loads(raw_token)
+        except Exception:
+            raise AdapterError("NewAPI Cookie 凭据 JSON 解析失败", "auth")
+        if not isinstance(cred, dict) or not str(cred.get("cookie") or "").strip():
+            raise AdapterError("NewAPI Cookie 凭据缺少 cookie", "auth")
+        cookie = str(cred["cookie"]).strip()
+        uid = cred.get("user_id", cred.get("userId", cred.get("uid")))
+        if any(c in cookie for c in "\r\n"):
+            raise AdapterError("NewAPI Cookie 格式无效", "auth")
+        if uid in (None, ""):
+            raise AdapterError("NewAPI Cookie 凭据缺少 user_id（请用登录助手重新读取）", "auth")
+        auth_headers["Cookie"] = cookie
+        auth_headers["New-Api-User"] = str(uid).strip()
+        auth_mode = "cookie"
+        self_resp = http_json(base + "/api/user/self", None, use_proxy=True, extra_headers=auth_headers)
+    else:
+        token = _clean_token(raw_token)
+        self_resp = http_json(base + "/api/user/self", token, use_proxy=True, extra_headers=auth_headers)
+    if isinstance(self_resp, dict) and self_resp.get("success") is False:
+        raise AdapterError("账户接口返回失败：%s" % str(self_resp.get("message") or "未知错误")[:160], "error")
+    payload = _unwrap(self_resp)
+    quota = _parse_number(payload.get("quota")) if isinstance(payload, dict) else None
+    if quota is None:
+        found = _find_number(self_resp, BALANCE_KEYS + ["quota", "used_quota"])
+        if found:
+            quota = found[0]
+    if quota is None:
+        raise AdapterError("接口已连通，但未识别余额字段（顶层字段：%s）" % _top_keys(payload), "parse")
+    balance, display_unit, meta = _newapi_currency(quota, _unwrap(status))
+    detail = {"source": "self", "field": "data.quota", "auth": auth_mode}
+    detail.update(meta)
+    return balance, detail, display_unit
+
+
+def collect_sub2api(st):
+    """Generic Sub2API-style station using a Bearer access_token."""
+    balance, detail = _sub2api_collect(st)
+    return balance, detail, "$"
+
+
+def collect_workbuddy(st) -> tuple[float, dict]:
+    try:
+        cfg = json.loads(WB_CONFIG.read_text(encoding="utf-8"))
+    except Exception:
+        raise AdapterError("读取不到 WorkBuddy2API 配置（%s）" % WB_CONFIG, "local")
+    key = _clean_token(cfg.get("api_key") or "")
+    if not key:
+        raise AdapterError("WorkBuddy2API 配置里没有 api_key", "local")
+    data = http_json(WB_URL + "/panel/api/overview", key, use_proxy=False, timeout=15)
+    if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
+        raise AdapterError("WorkBuddy2API 概览响应异常（顶层字段：%s）" % _top_keys(data), "parse")
+    accounts = data["accounts"]
+    enabled = [a for a in accounts if not a.get("disabled")]
+    credits_enabled = sum(float(a.get("credits") or 0) for a in enabled)
+    credits_all = sum(float(a.get("credits") or 0) for a in accounts)
+    return credits_enabled, {
+        "accounts_total": len(accounts),
+        "accounts_enabled": len(enabled),
+        "accounts_healthy": int(data.get("healthy") or 0),
+        "accounts_disabled": int(data.get("disabled") or 0),
+        "accounts_cooling": int(data.get("cooling") or 0),
+        "credits_enabled": credits_enabled,
+        "credits_all": credits_all,
+        "version": data.get("version"),
+        "last_balance_refresh": data.get("balance_refreshed_at"),
+    }
+
+
+def collect_qoder(st) -> tuple[float, dict]:
+    if not QODER_ACCOUNTS_DIR.is_dir():
+        raise AdapterError("找不到 Qoder2API 账号目录：%s" % QODER_ACCOUNTS_DIR, "local")
+    accounts = []
+    for p in sorted(QODER_ACCOUNTS_DIR.glob("*.json")):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(d, dict) or "credits" not in d or not d.get("uid"):
+            continue
+        credits = d.get("credits") or {}
+        if not isinstance(credits, dict):
+            continue
+        accounts.append(d)
+    if not accounts:
+        raise AdapterError("账号目录里没有找到带 credits 的账号", "local")
+    enabled = [a for a in accounts if a.get("enabled", True)]
+    def remain(a):
+        c = a.get("credits") or {}
+        return float(c.get("remain_effective") if c.get("remain_effective") is not None else c.get("remain") or 0)
+    balance = sum(remain(a) for a in enabled)
+    service_ok = False
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(QODER_PING, timeout=3) as r:
+            service_ok = 200 <= r.status < 300
+    except Exception:
+        pass
+    if not service_ok:
+        raise AdapterError("Qoder2API 服务无响应（读取到账号文件，余额未更新）", "network")
+    updated = max((str((a.get("credits") or {}).get("updated_iso") or "") for a in accounts), default="")
+    return balance, {
+        "accounts_total": len(accounts),
+        "accounts_enabled": len(enabled),
+        "service_ok": True,
+        "credits_updated": updated or None,
+    }
+
+
+COLLECTORS = {
+    "bearlab": collect_bearlab,
+    "tokenfree": collect_tokenfree,
+    "workbuddy": collect_workbuddy,
+    "qoder": collect_qoder,
+    "newapi": collect_newapi,
+    "sub2api": collect_sub2api,
+}
+EXTERNAL_ADAPTERS = set(TOKEN_ADAPTERS)
+
+ALERT_KINDS = {"bark", "telegram", "webhook"}
+EVENT_LABELS = {
+    "low_enter": "首次低余额",
+    "low_remind": "持续低余额提醒",
+    "recovered": "余额恢复",
+    "test": "测试",
+}
+
+
+class AlertSendError(Exception):
+    pass
+
+
+def alert_http(url: str, *, method: str = "GET", headers: dict | None = None, body=None,
+               use_proxy: bool = False, timeout: float = 10) -> tuple[int, str]:
+    h = {"User-Agent": "RelayRadar/0.2", "Accept": "application/json, text/plain, */*"}
+    if headers:
+        for k, v in headers.items():
+            h[str(k)] = str(v)
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        h["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
+    try:
+        with _opener(use_proxy).open(req, timeout=timeout) as resp:
+            raw = resp.read(65536)
+            return getattr(resp, "status", 200), raw.decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        try:
+            snippet = e.read(300).decode("utf-8", "replace").replace("\n", " ")[:160]
+        except Exception:
+            snippet = ""
+        raise AlertSendError("HTTP %d%s" % (e.code, (": " + snippet) if snippet else "")) from None
+    except Exception as e:
+        reason = getattr(e, "reason", e)
+        raise AlertSendError("网络错误：%s" % str(reason)[:140]) from None
+
+
+def send_alert_once(channel, title: str, body: str, payload: dict) -> None:
+    kind = channel["kind"]
+    try:
+        cfg = json.loads(channel["config"] or "{}")
+    except Exception:
+        raise AlertSendError("通知渠道配置损坏")
+    if kind == "bark":
+        base = str(cfg.get("url") or "").strip()
+        if not base:
+            raise AlertSendError("Bark 地址未配置")
+        url = base.rstrip("/") + "/" + quote(title, safe="") + "/" + quote(body, safe="") + "?group=" + quote("Relay Radar", safe="")
+        _status, text = alert_http(url, use_proxy=True, timeout=12)
+        try:
+            data = json.loads(text)
+        except Exception:
+            raise AlertSendError("Bark 返回非 JSON")
+        if isinstance(data, dict) and data.get("code") not in (None, 200, "200"):
+            raise AlertSendError("Bark 返回失败：%s" % str(data.get("message") or data.get("code"))[:140])
+        return
+    if kind == "telegram":
+        bot = str(cfg.get("bot_token") or "").strip()
+        chat = str(cfg.get("chat_id") or "").strip()
+        if not bot or not chat:
+            raise AlertSendError("Telegram Bot Token / Chat ID 未配置")
+        url = "https://api.telegram.org/bot%s/sendMessage" % bot
+        _status, text = alert_http(url, method="POST", use_proxy=True, timeout=12,
+                                   body={"chat_id": chat, "text": title + "\n" + body,
+                                         "disable_web_page_preview": True})
+        try:
+            data = json.loads(text)
+        except Exception:
+            raise AlertSendError("Telegram 返回非 JSON")
+        if not isinstance(data, dict) or not data.get("ok"):
+            desc = data.get("description") if isinstance(data, dict) else None
+            raise AlertSendError("Telegram 发送失败：%s" % str(desc or "未知错误")[:160])
+        return
+    if kind == "webhook":
+        url = str(cfg.get("url") or "").strip()
+        if not url:
+            raise AlertSendError("Webhook URL 未配置")
+        headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else {}
+        alert_http(url, method="POST", headers=headers, body=payload, use_proxy=False, timeout=10)
+        return
+    raise AlertSendError("不支持的通知渠道类型")
+
+
+def deliver_alert(channel, title: str, body: str, payload: dict) -> tuple[bool, int, str | None]:
+    err = None
+    for attempt in range(1, ALERT_MAX_ATTEMPTS + 1):
+        try:
+            send_alert_once(channel, title, body, payload)
+            return True, attempt, None
+        except AlertSendError as e:
+            err = str(e)[:300]
+        except Exception as e:
+            err = ("发送异常：%s" % type(e).__name__)[:300]
+        if attempt < ALERT_MAX_ATTEMPTS and ALERT_RETRY_BASE_SECONDS > 0:
+            time.sleep(ALERT_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
+    return False, ALERT_MAX_ATTEMPTS, err or "发送失败"
+
+
+def _record_alert_log(channel, event: str, station, title: str, ok: bool,
+                      attempts: int, error: str | None, ts: int | None = None) -> None:
+    conn = db()
+    conn.execute(
+        "INSERT INTO alert_logs(ts,channel_id,channel_name,channel_kind,event,station_id,station_name,title,ok,attempts,error)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (ts or int(time.time()), channel["id"], channel["name"], channel["kind"], event,
+         station["id"] if station is not None else None,
+         station["name"] if station is not None else None,
+         title, 1 if ok else 0, attempts, error[:300] if error else None),
+    )
+    conn.execute(
+        "DELETE FROM alert_logs WHERE id NOT IN (SELECT id FROM alert_logs ORDER BY id DESC LIMIT 2000)"
+    )
+    conn.commit()
+    conn.close()
+
+
+def build_balance_alert(event: str, station, balance: float, ts: int) -> tuple[str, str]:
+    name = station["name"]
+    unit = station["unit"] or ""
+    disp = fmt_balance(balance, unit) or fmt_number(balance)
+    threshold = fmt_balance(station["low_threshold"], unit) or ""
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    if event == "recovered":
+        title = "余额已恢复 · " + name
+        body = "%s 的余额已恢复：%s（提醒线 %s）\n时间：%s" % (name, disp, threshold, when)
+    else:
+        title = ("余额偏低 · " if event == "low_enter" else "余额仍偏低 · ") + name
+        body = "%s 当前余额：%s\n提醒线：%s（余额 ≤ 提醒线时触发）\n时间：%s" % (name, disp, threshold, when)
+    return title, body
+
+
+def process_alert_event(ev: dict) -> None:
+    """Worker-side handling of one successful balance sample."""
+    try:
+        station_id = int(ev["station_id"])
+        balance = float(ev["balance"])
+        ts = int(ev.get("ts") or time.time())
+    except Exception:
+        return
+    conn = db()
+    try:
+        st = station_by_id(conn, station_id)
+        if st is None:
+            conn.execute("DELETE FROM alert_state WHERE station_id=?", (station_id,))
+            conn.commit()
+            return
+        if not st["enabled"] or st["low_threshold"] is None:
+            conn.execute("DELETE FROM alert_state WHERE station_id=?", (station_id,))
+            conn.commit()
+            return
+        channels = conn.execute("SELECT * FROM alert_channels WHERE enabled=1 ORDER BY id").fetchall()
+        low = balance <= float(st["low_threshold"])
+        now = int(time.time())
+        for ch in channels:
+            row = conn.execute(
+                "SELECT state,last_notified_at FROM alert_state WHERE station_id=? AND channel_id=?",
+                (station_id, ch["id"]),
+            ).fetchone()
+            state = row["state"] if row else "ok"
+            last = row["last_notified_at"] if row else None
+            action = None
+            if low:
+                if state != "low":
+                    action = "low_enter"
+                elif last is None or (now - last) >= ALERT_COOLDOWN_SECONDS:
+                    action = "low_remind"
+            elif state == "low":
+                action = "recovered"
+            if action is None:
+                continue
+            title, body = build_balance_alert(action, st, balance, ts)
+            payload = {
+                "event": action, "event_label": EVENT_LABELS.get(action, action),
+                "title": title, "message": body,
+                "station": {
+                    "id": st["id"], "name": st["name"], "adapter": st["adapter"],
+                    "balance": balance, "balance_display": fmt_balance(balance, st["unit"]),
+                    "threshold": st["low_threshold"], "unit": st["unit"],
+                },
+                "timestamp": ts,
+                "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+                "source": "relay-radar",
+            }
+            ok, attempts, err = deliver_alert(ch, title, body, payload)
+            _record_alert_log(ch, action, st, title, ok, attempts, err, ts=now)
+            print("[alert] %s %s %s attempts=%s%s" % (
+                ch["kind"], ch["name"], "ok" if ok else "FAILED", attempts,
+                (" error=" + (err or "")) if not ok else ""), flush=True)
+            if action == "recovered":
+                if ok:
+                    new_state, new_last = "ok", now
+                else:
+                    new_state, new_last = "low", last
+            else:
+                new_state = "low"
+                new_last = now if ok else last
+            conn.execute(
+                "INSERT INTO alert_state(station_id,channel_id,state,last_notified_at,updated_at)"
+                " VALUES(?,?,?,?,?) ON CONFLICT(station_id,channel_id) DO UPDATE SET"
+                " state=excluded.state,last_notified_at=excluded.last_notified_at,updated_at=excluded.updated_at",
+                (station_id, ch["id"], new_state, new_last, now),
+            )
+            conn.commit()
+    finally:
+        conn.close()
+
+
+def alert_worker() -> None:
+    while not STOP.is_set():
+        try:
+            ev = ALERT_QUEUE.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        try:
+            process_alert_event(ev)
+        except Exception as e:
+            print("[alert] worker error: %s: %s" % (type(e).__name__, str(e)[:160]), flush=True)
+        finally:
+            ALERT_QUEUE.task_done()
+
+
+def _valid_http_url(u: str) -> bool:
+    p = urlparse(u or "")
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+
+def _mask_middle(v: str) -> str:
+    v = str(v or "")
+    if len(v) <= 4:
+        return "••••"
+    return v[:2] + "••••" + v[-2:]
+
+
+def validate_channel_config(kind: str, incoming, existing: dict | None = None) -> dict:
+    if kind not in ALERT_KINDS:
+        raise ValueError("不支持的通知渠道类型")
+    incoming = incoming if isinstance(incoming, dict) else {}
+    base = dict(existing or {})
+
+    def val(key: str) -> str:
+        return str(incoming.get(key) or "").strip()
+
+    if kind == "bark":
+        url = val("url")
+        if url:
+            base["url"] = url
+        if not _valid_http_url(str(base.get("url") or "")):
+            raise ValueError("Bark 推送地址必须是 http(s) URL")
+        return {"url": str(base["url"])}
+    if kind == "telegram":
+        bot_token = val("bot_token")
+        chat_id = val("chat_id")
+        if bot_token:
+            base["bot_token"] = bot_token
+        if chat_id:
+            base["chat_id"] = chat_id
+        if not str(base.get("bot_token") or ""):
+            raise ValueError("Telegram 需要 Bot Token")
+        if not str(base.get("chat_id") or ""):
+            raise ValueError("Telegram 需要 Chat ID")
+        return {"bot_token": str(base["bot_token"]), "chat_id": str(base["chat_id"])}
+    # webhook
+    url = val("url")
+    if url:
+        base["url"] = url
+    if "headers" in incoming:
+        h = incoming.get("headers")
+        if isinstance(h, str):
+            if h.strip():
+                try:
+                    h = json.loads(h)
+                except Exception:
+                    raise ValueError("自定义 Headers 需为 JSON 对象")
+            else:
+                h = None
+        if h not in (None, ""):
+            if not isinstance(h, dict):
+                raise ValueError("自定义 Headers 需为 JSON 对象")
+            clean = {}
+            for k, v in h.items():
+                k, v = str(k).strip(), str(v)
+                if not k or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", k):
+                    raise ValueError("请求头名称无效")
+                if any(c in v for c in "\r\n"):
+                    raise ValueError("请求头值不能包含换行")
+                clean[k] = v
+            base["headers"] = clean
+    if not _valid_http_url(str(base.get("url") or "")):
+        raise ValueError("Webhook URL 必须是 http(s) 地址")
+    headers = base.get("headers") if isinstance(base.get("headers"), dict) else {}
+    return {"url": str(base["url"]), "headers": headers}
+
+
+def channel_to_public(row) -> dict:
+    try:
+        cfg = json.loads(row["config"] or "{}")
+    except Exception:
+        cfg = {}
+    kind = row["kind"]
+    if kind == "bark":
+        summary = "Bark 推送地址已保存 · " + (urlparse(str(cfg.get("url") or "")).hostname or "")
+    elif kind == "telegram":
+        summary = "Telegram · Chat " + _mask_middle(str(cfg.get("chat_id") or ""))
+    elif kind == "webhook":
+        headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else {}
+        summary = "POST → " + (urlparse(str(cfg.get("url") or "")).hostname or "")
+        if headers:
+            summary += " · 自定义头 %d 个" % len(headers)
+    else:
+        summary = ""
+    return {"id": row["id"], "name": row["name"], "kind": kind, "enabled": bool(row["enabled"]),
+            "summary": summary}
+
+
+def alerts_payload() -> dict:
+    conn = db()
+    channels = [channel_to_public(r) for r in conn.execute("SELECT * FROM alert_channels ORDER BY id")]
+    logs = []
+    for r in conn.execute("SELECT * FROM alert_logs ORDER BY id DESC LIMIT 40"):
+        logs.append({
+            "id": r["id"], "ts": r["ts"], "channel_id": r["channel_id"],
+            "channel_name": r["channel_name"], "channel_kind": r["channel_kind"],
+            "event": r["event"], "event_label": EVENT_LABELS.get(r["event"], r["event"]),
+            "station_id": r["station_id"], "station_name": r["station_name"],
+            "ok": bool(r["ok"]), "attempts": r["attempts"], "error": r["error"],
+        })
+    conn.close()
+    return {"channels": channels, "logs": logs, "cooldown_seconds": ALERT_COOLDOWN_SECONDS,
+            "max_attempts": ALERT_MAX_ATTEMPTS}
+
+
+def _store_sample(station_id: int, ok: bool, balance=None, detail=None, error=None, error_kind=None) -> int:
+    ts = int(time.time())
+    conn = db()
+    conn.execute(
+        "INSERT INTO samples(station_id,ts,ok,balance,detail,error,error_kind) VALUES(?,?,?,?,?,?,?)",
+        (station_id, ts, 1 if ok else 0, balance,
+         json.dumps(detail, ensure_ascii=False) if detail is not None else None,
+         error[:500] if error else None, error_kind),
+    )
+    conn.commit()
+    # don't let the sample table grow without limit (keep ~6000 per station)
+    conn.execute(
+        "DELETE FROM samples WHERE station_id=? AND id NOT IN ("
+        "SELECT id FROM samples WHERE station_id=? ORDER BY id DESC LIMIT 6000)",
+        (station_id, station_id),
+    )
+    conn.commit()
+    conn.close()
+    return ts
+
+
+def refresh_station(station_id: int) -> bool:
+    conn = db()
+    st = station_by_id(conn, station_id)
+    conn.close()
+    if not st:
+        return False
+    adapter = st["adapter"]
+    if not st["enabled"]:
+        return False
+    if adapter in EXTERNAL_ADAPTERS and not _clean_token(st["token"]):
+        return False
+    fn = COLLECTORS.get(adapter)
+    if not fn:
+        _store_sample(station_id, False, error="未知适配器", error_kind="local")
+        return False
+    try:
+        result = fn(st)
+        new_unit = None
+        if isinstance(result, tuple) and len(result) == 3:
+            balance, detail, new_unit = result
+        else:
+            balance, detail = result
+        ts = _store_sample(station_id, True, float(balance), detail)
+        if new_unit and new_unit != st["unit"]:
+            conn = db()
+            conn.execute("UPDATE stations SET unit=?, updated_at=? WHERE id=?",
+                         (str(new_unit)[:16], ts, station_id))
+            conn.commit()
+            conn.close()
+        print("[collect] %s ok balance=%s" % (adapter, balance), flush=True)
+        # Notifications are delivered asynchronously so manual refresh stays fast.
+        ALERT_QUEUE.put({"station_id": station_id, "balance": float(balance), "ts": ts})
+        return True
+    except AdapterError as e:
+        _store_sample(station_id, False, error=str(e), error_kind=e.kind)
+        print("[collect] %s FAILED (%s): %s" % (adapter, e.kind, e), flush=True)
+        return False
+    except Exception as e:
+        # Never include the token or arbitrary body in the stored error.
+        _store_sample(station_id, False, error="内部采集错误：%s" % type(e).__name__, error_kind="local")
+        print("[collect] %s unexpected %s: %s" % (adapter, type(e).__name__, str(e)[:160]), flush=True)
+        return False
+
+
+def refresh_all() -> None:
+    conn = db()
+    ids = [r["id"] for r in conn.execute("SELECT id FROM stations WHERE enabled=1 ORDER BY sort,id")]
+    conn.close()
+    for sid in ids:
+        if STOP.is_set():
+            break
+        refresh_station(sid)
+
+
+def auto_loop() -> None:
+    STOP.wait(1.5)
+    while not STOP.is_set():
+        if REFRESH_LOCK.acquire(timeout=1):
+            try:
+                refresh_all()
+            finally:
+                REFRESH_LOCK.release()
+        STOP.wait(POLL_SECONDS)
+
+
+# --------------------------------------------------------------------------
+# API views
+# --------------------------------------------------------------------------
+
+def fmt_number(v: float) -> str:
+    if abs(v - round(v)) < 1e-9:
+        return "{:,}".format(int(round(v)))
+    return "{:,.2f}".format(v)
+
+
+def fmt_balance(v, unit: str) -> str | None:
+    if v is None:
+        return None
+    unit = (unit or "").strip()
+    if unit.upper() in ("USD", "$"):
+        return "${:,.2f}".format(float(v))
+    if unit.upper() in ("CNY", "¥", "￥"):
+        s = "{:,.2f}".format(float(v)) if abs(float(v)) >= 1 else "{:,.4f}".format(float(v)).rstrip("0").rstrip(".")
+        return "¥" + s
+    num = fmt_number(float(v))
+    return (num + " " + unit).strip() if unit else num
+
+
+def overview_payload():
+    conn = db()
+    rows = conn.execute("SELECT * FROM stations ORDER BY sort,id").fetchall()
+    latest_attempt_at = 0
+    stations = []
+    for st in rows:
+        sid = st["id"]
+        last_attempt = conn.execute(
+            "SELECT ts,ok,balance,error,error_kind FROM samples WHERE station_id=? ORDER BY id DESC LIMIT 1",
+            (sid,),
+        ).fetchone()
+        last_ok = conn.execute(
+            "SELECT ts,balance,detail FROM samples WHERE station_id=? AND ok=1 ORDER BY id DESC LIMIT 1",
+            (sid,),
+        ).fetchone()
+        count = conn.execute("SELECT COUNT(*) c FROM samples WHERE station_id=?", (sid,)).fetchone()["c"]
+        configured = not (st["adapter"] in EXTERNAL_ADAPTERS and not _clean_token(st["token"]))
+        enabled = bool(st["enabled"])
+        status = "pending"
+        error = None
+        error_kind = None
+        if not enabled:
+            status = "paused"
+        elif not configured:
+            status = "unbound"
+        elif last_attempt is None:
+            status = "pending"
+        elif not last_attempt["ok"]:
+            error = last_attempt["error"]
+            error_kind = last_attempt["error_kind"]
+            status = "auth" if error_kind == "auth" else "error"
+        else:
+            bal = last_ok["balance"] if last_ok else None
+            threshold = st["low_threshold"]
+            status = "low" if threshold is not None and bal is not None and bal <= threshold else "ok"
+            if last_attempt is not None:
+                latest_attempt_at = max(latest_attempt_at, last_attempt["ts"])
+        if last_attempt is not None:
+            latest_attempt_at = max(latest_attempt_at, last_attempt["ts"])
+        detail = {}
+        if last_ok and last_ok["detail"]:
+            try:
+                detail = json.loads(last_ok["detail"])
+            except Exception:
+                detail = {}
+        bal = last_ok["balance"] if last_ok else None
+        stations.append({
+            "id": sid,
+            "adapter": st["adapter"],
+            "module": st["module"],
+            "name": st["name"],
+            "base_url": st["base_url"],
+            "unit": st["unit"],
+            "low_threshold": st["low_threshold"],
+            "enabled": enabled,
+            "builtin": bool(st["builtin"]),
+            "configured": configured,
+            "has_token": bool(_clean_token(st["token"])),
+            "has_refresh_token": bool(_clean_token(st["refresh_token"])),
+            "status": status,
+            "balance": bal,
+            "balance_display": fmt_balance(bal, st["unit"]),
+            "meta": detail,
+            "error": error,
+            "error_kind": error_kind,
+            "last_attempt": last_attempt["ts"] if last_attempt else None,
+            "last_ok": last_ok["ts"] if last_ok else None,
+            "samples": count,
+        })
+    conn.close()
+    normal = sum(1 for x in stations if x["status"] == "ok")
+    attention = sum(1 for x in stations if x["status"] in ("low", "error", "auth"))
+    return {
+        "server_time": int(time.time()),
+        "poll_seconds": POLL_SECONDS,
+        "latest_attempt_at": latest_attempt_at or None,
+        "summary": {
+            "total": len(stations),
+            "ok": normal,
+            "attention": attention,
+            "unbound": sum(1 for x in stations if x["status"] == "unbound"),
+            "pending": sum(1 for x in stations if x["status"] == "pending"),
+            "paused": sum(1 for x in stations if x["status"] == "paused"),
+        },
+        "stations": stations,
+    }
+
+
+def history_payload(sid: int):
+    conn = db()
+    st = station_by_id(conn, sid)
+    if not st:
+        conn.close()
+        return None
+    rows = conn.execute(
+        "SELECT ts,ok,balance,error,error_kind FROM samples WHERE station_id=? ORDER BY id DESC LIMIT 300",
+        (sid,),
+    ).fetchall()
+    conn.close()
+    rows = list(reversed(rows))
+    return {
+        "station": {"id": st["id"], "name": st["name"], "unit": st["unit"], "adapter": st["adapter"],
+                    "module": st["module"]},
+        "samples": [{"ts": r["ts"], "ok": bool(r["ok"]), "balance": r["balance"],
+                     "error": r["error"], "error_kind": r["error_kind"]} for r in rows],
+    }
+
+
+def test_generic_station(data: dict) -> dict:
+    adapter = str(data.get("adapter") or "")
+    if adapter not in GENERIC_ADAPTERS:
+        raise ValueError("请选择站点类型：NewAPI 系或 Sub2API 系")
+    base = normalize_site_url(data.get("base_url"), adapter)
+    token = _clean_token(str(data.get("token") or ""))
+    if not token:
+        raise ValueError("请填写 Access Token")
+    refresh = _clean_token(str(data.get("refresh_token") or ""))
+    tmp = {"id": 0, "adapter": adapter, "base_url": base, "token": token,
+           "refresh_token": refresh, "unit": "$", "low_threshold": None, "enabled": 1}
+    try:
+        result = COLLECTORS[adapter](tmp)
+    except AdapterError as e:
+        return {"ok": False, "error": str(e)}
+    if isinstance(result, tuple) and len(result) == 3:
+        balance, detail, unit = result
+    else:
+        balance, detail = result
+        unit = "$"
+    return {"ok": True, "balance": float(balance), "unit": unit,
+            "balance_display": fmt_balance(float(balance), unit or "$"), "meta": detail}
+
+
+def create_station(data: dict) -> int:
+    name = str(data.get("name") or "").strip()
+    if not name:
+        raise ValueError("请填写站点名称")
+    if len(name) > 40:
+        raise ValueError("站点名称最多 40 个字符")
+    adapter = str(data.get("adapter") or "")
+    if adapter not in GENERIC_ADAPTERS:
+        raise ValueError("站点类型只支持 NewAPI 系或 Sub2API 系")
+    try:
+        base = normalize_site_url(data.get("base_url"), adapter)
+    except AdapterError as e:
+        raise ValueError(str(e))
+    token = _clean_token(str(data.get("token") or ""))
+    if not token:
+        raise ValueError("请填写 Access Token")
+    refresh = _clean_token(str(data.get("refresh_token") or ""))
+    raw_thr = data.get("low_threshold")
+    if raw_thr in (None, ""):
+        threshold = None
+    else:
+        try:
+            threshold = float(raw_thr)
+        except (TypeError, ValueError):
+            raise ValueError("低余额提醒线必须是数字")
+        if threshold < 0:
+            raise ValueError("低余额提醒线不能为负数")
+    conn = db()
+    try:
+        dup = conn.execute("SELECT id FROM stations WHERE lower(name)=lower(?)", (name,)).fetchone()
+        if dup:
+            raise ValueError("已有同名站点「%s」，请换一个名称" % name)
+        sort = int(conn.execute("SELECT COALESCE(MAX(sort),0)+10 FROM stations").fetchone()[0])
+        now = int(time.time())
+        cur = conn.execute(
+            "INSERT INTO stations(adapter,module,name,base_url,token,refresh_token,unit,low_threshold,"
+            "enabled,sort,builtin,created_at,updated_at) VALUES(?, 'external', ?, ?, ?, ?, '$', ?, 1, ?, 0, ?, ?)",
+            (adapter, name, base, token, refresh, threshold, sort, now, now),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def delete_station(sid: int) -> tuple[int, str | None]:
+    conn = db()
+    try:
+        st = station_by_id(conn, sid)
+        if st is None:
+            return 404, "站点不存在"
+        if st["builtin"]:
+            return 400, "内置站点不能删除，可以暂停监控"
+        conn.execute("DELETE FROM samples WHERE station_id=?", (sid,))
+        conn.execute("DELETE FROM alert_state WHERE station_id=?", (sid,))
+        conn.execute("DELETE FROM stations WHERE id=?", (sid,))
+        conn.commit()
+        return 200, None
+    finally:
+        conn.close()
+
+
+def test_alert_channel(channel_id: int):
+    conn = db()
+    ch = conn.execute("SELECT * FROM alert_channels WHERE id=?", (channel_id,)).fetchone()
+    conn.close()
+    if ch is None:
+        return None
+    title = "Relay Radar · 测试通知"
+    body = "这是一条来自 Relay Radar 的测试通知。收到它说明该通知渠道配置成功。"
+    payload = {"event": "test", "event_label": EVENT_LABELS["test"], "title": title, "message": body,
+               "station": None, "timestamp": int(time.time()), "source": "relay-radar"}
+    ok, attempts, error = deliver_alert(ch, title, body, payload)
+    _record_alert_log(ch, "test", None, title, ok, attempts, error)
+    return {"ok": ok, "attempts": attempts, "error": error}
+
+
+def telegram_discover(bot_token: str) -> dict:
+    """Use getMe + getUpdates to discover chat IDs the bot has recently seen."""
+    token = str(bot_token or "").strip()
+    if not token or len(token) > 256 or ":" not in token or any(ch.isspace() for ch in token):
+        raise ValueError("Bot Token 格式无效（应类似 123456:ABC...）")
+
+    def call(method: str, query: str = ""):
+        try:
+            data = http_json("https://api.telegram.org/bot%s/%s%s" % (token, method, query),
+                             None, use_proxy=True, timeout=15)
+        except AdapterError as e:
+            if e.status == 401:
+                raise ValueError("Bot Token 无效或已失效（Telegram 401）")
+            if e.status == 409:
+                raise ValueError("该 Bot 设置了 Webhook，无法用 getUpdates 自动检测；请先在 @BotFather 清除 Webhook，或手动填 Chat ID")
+            raise ValueError("Telegram 请求失败：%s" % str(e)[:160])
+        if not isinstance(data, dict) or not data.get("ok"):
+            desc = data.get("description") if isinstance(data, dict) else "返回异常"
+            raise ValueError("Telegram 返回失败：%s" % str(desc)[:180])
+        return data.get("result")
+
+    me = call("getMe")
+    if not isinstance(me, dict):
+        raise ValueError("Telegram getMe 返回异常")
+    updates = call("getUpdates", "?timeout=0&limit=100")
+    chats = []
+    seen = set()
+    if isinstance(updates, list):
+        for u in reversed(updates):
+            if not isinstance(u, dict):
+                continue
+            msg = (u.get("message") or u.get("edited_message") or u.get("channel_post")
+                   or u.get("edited_channel_post") or u.get("my_chat_member") or u.get("chat_member") or {})
+            chat = msg.get("chat") if isinstance(msg, dict) else None
+            if not isinstance(chat, dict):
+                cb = u.get("callback_query")
+                chat = ((cb.get("message") or {}).get("chat") if isinstance(cb, dict) else None)
+            if not isinstance(chat, dict) or chat.get("id") is None:
+                continue
+            cid = str(chat["id"])
+            if cid in seen:
+                continue
+            seen.add(cid)
+            if chat.get("title"):
+                title = str(chat["title"])
+            elif chat.get("username"):
+                title = "@" + str(chat["username"])
+            else:
+                title = " ".join(str(x) for x in (chat.get("first_name"), chat.get("last_name")) if x) or cid
+            chats.append({"id": cid, "type": str(chat.get("type") or ""),
+                          "title": title, "username": str(chat.get("username") or "")})
+    chats.sort(key=lambda c: 0 if c["type"] == "private" else 1)
+    return {
+        "ok": True,
+        "bot": {"id": me.get("id"), "username": str(me.get("username") or ""),
+                "first_name": str(me.get("first_name") or "")},
+        "chats": chats[:20],
+    }
+
+
+# --------------------------------------------------------------------------
+# HTTP server
+# --------------------------------------------------------------------------
+
+def _json_bytes(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "RelayRadar/0.2"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[http] %s %s\n" % (self.address_string(), fmt % args))
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, code: int, obj):
+        self._send(code, _json_bytes(obj), extra={"Cache-Control": "no-store"})
+
+    def _error(self, code: int, message: str):
+        self._json(code, {"error": message})
+
+    def _read_json(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0 or n > 64 * 1024:
+            return None
+        try:
+            return json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception:
+            return None
+
+    # ---- auth ----
+    def _auth(self):
+        header = self.headers.get("Authorization") or ""
+        if not header.startswith("Bearer "):
+            return None
+        token = header[7:].strip()
+        if not token:
+            return None
+        conn = db()
+        row = conn.execute("SELECT token,expires_at FROM sessions WHERE token=?", (token,)).fetchone()
+        conn.close()
+        if not row or row["expires_at"] < int(time.time()):
+            return None
+        return token
+
+    def _require_auth(self):
+        if not self._auth():
+            self._error(401, "未登录或登录已过期")
+            return False
+        return True
+
+    # ---- routes ----
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
+        if path == "/api/health":
+            self._json(200, {"ok": True, "app": "relay-radar", "version": "0.2.0",
+                             "time": int(time.time()), "poll_seconds": POLL_SECONDS})
+            return
+        if path == "/api/overview":
+            if not self._require_auth():
+                return
+            self._json(200, overview_payload())
+            return
+        if path == "/api/alerts":
+            if not self._require_auth():
+                return
+            self._json(200, alerts_payload())
+            return
+        m = re.fullmatch(r"/api/stations/(\d+)/history", path)
+        if m:
+            if not self._require_auth():
+                return
+            data = history_payload(int(m.group(1)))
+            if data is None:
+                self._error(404, "站点不存在")
+            else:
+                self._json(200, data)
+            return
+        # static files
+        if path in ("/", "/index.html"):
+            rel = "index.html"
+        else:
+            rel = path.lstrip("/")
+        fp = (STATIC_DIR / rel).resolve()
+        try:
+            fp.relative_to(STATIC_DIR.resolve())
+        except ValueError:
+            self._error(404, "not found")
+            return
+        if not fp.is_file():
+            self._error(404, "not found")
+            return
+        ctype = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        body = fp.read_bytes()
+        self._send(200, body, ctype=ctype)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/api/login":
+            data = self._read_json() or {}
+            pw = str(data.get("password") or "")
+            if not PANEL_PASSWORD or not hmac.compare_digest(pw, PANEL_PASSWORD):
+                # tiny delay makes brute-force a bit more expensive
+                time.sleep(0.4)
+                self._error(401, "口令不正确")
+                return
+            token = secrets.token_urlsafe(32)
+            now = int(time.time())
+            conn = db()
+            conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+            conn.execute("INSERT INTO sessions(token,created_at,expires_at) VALUES(?,?,?)",
+                         (token, now, now + SESSION_TTL))
+            conn.commit()
+            conn.close()
+            self._json(200, {"ok": True, "token": token})
+            return
+        if path == "/api/logout":
+            token = self._auth()
+            if token:
+                conn = db()
+                conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+                conn.commit()
+                conn.close()
+            self._json(200, {"ok": True})
+            return
+        if path == "/api/refresh":
+            if not self._require_auth():
+                return
+            data = self._read_json() or {}
+            sid = data.get("id")
+            if not REFRESH_LOCK.acquire(timeout=1):
+                self._error(409, "刷新正在进行，请稍后再试")
+                return
+            try:
+                if sid is None:
+                    refresh_all()
+                else:
+                    try:
+                        sid = int(sid)
+                    except (TypeError, ValueError):
+                        self._error(400, "id 无效")
+                        return
+                    conn = db()
+                    exists = station_by_id(conn, sid) is not None
+                    conn.close()
+                    if not exists:
+                        self._error(404, "站点不存在")
+                        return
+                    refresh_station(sid)
+            finally:
+                REFRESH_LOCK.release()
+            self._json(200, overview_payload())
+            return
+        # Everything below this line requires an authenticated session.
+        if not self._require_auth():
+            return
+        if path == "/api/alerts/telegram/discover":
+            data = self._read_json()
+            if not isinstance(data, dict):
+                self._error(400, "请求体无效")
+                return
+            try:
+                result = telegram_discover(data.get("bot_token") or "")
+            except ValueError as e:
+                self._error(400, str(e))
+                return
+            self._json(200, result)
+            return
+        if path == "/api/stations/test":
+            data = self._read_json()
+            if not isinstance(data, dict):
+                self._error(400, "请求体无效")
+                return
+            try:
+                self._json(200, test_generic_station(data))
+            except ValueError as e:
+                self._error(400, str(e))
+            except AdapterError as e:
+                self._json(200, {"ok": False, "error": str(e)})
+            return
+        if path == "/api/stations":
+            data = self._read_json()
+            if not isinstance(data, dict):
+                self._error(400, "请求体无效")
+                return
+            try:
+                sid = create_station(data)
+            except ValueError as e:
+                self._error(400, str(e))
+                return
+            self._json(200, {"ok": True, "id": sid})
+            return
+        if path == "/api/alerts/channels":
+            data = self._read_json()
+            if not isinstance(data, dict):
+                self._error(400, "请求体无效")
+                return
+            name = str(data.get("name") or "").strip()
+            kind = str(data.get("kind") or "").strip().lower()
+            if not name or len(name) > 40:
+                self._error(400, "通知渠道名称需为 1-40 个字符")
+                return
+            try:
+                cfg = validate_channel_config(kind, data.get("config") or {})
+            except ValueError as e:
+                self._error(400, str(e))
+                return
+            enabled = 1 if data.get("enabled", True) else 0
+            now = int(time.time())
+            conn = db()
+            cur = conn.execute(
+                "INSERT INTO alert_channels(name,kind,config,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                (name, kind, json.dumps(cfg, ensure_ascii=False), enabled, now, now),
+            )
+            conn.commit()
+            cid = int(cur.lastrowid)
+            conn.close()
+            self._json(200, {"ok": True, "id": cid})
+            return
+        m = re.fullmatch(r"/api/alerts/channels/(\d+)/test", path)
+        if m:
+            result = test_alert_channel(int(m.group(1)))
+            if result is None:
+                self._error(404, "通知渠道不存在")
+            else:
+                self._json(200, result)
+            return
+        m = re.fullmatch(r"/api/alerts/channels/(\d+)", path)
+        if m:
+            cid = int(m.group(1))
+            data = self._read_json()
+            if not isinstance(data, dict):
+                self._error(400, "请求体无效")
+                return
+            conn = db()
+            ch = conn.execute("SELECT * FROM alert_channels WHERE id=?", (cid,)).fetchone()
+            if ch is None:
+                conn.close()
+                self._error(404, "通知渠道不存在")
+                return
+            sets = []
+            vals = []
+            if "name" in data:
+                name = str(data.get("name") or "").strip()
+                if not name or len(name) > 40:
+                    conn.close()
+                    self._error(400, "通知渠道名称需为 1-40 个字符")
+                    return
+                sets.append("name=?")
+                vals.append(name)
+            if "enabled" in data:
+                enabled = 1 if data.get("enabled") else 0
+                sets.append("enabled=?")
+                vals.append(enabled)
+                if not enabled:
+                    conn.execute("DELETE FROM alert_state WHERE channel_id=?", (cid,))
+            if "config" in data:
+                try:
+                    old_cfg = json.loads(ch["config"] or "{}")
+                except Exception:
+                    old_cfg = {}
+                try:
+                    new_cfg = validate_channel_config(ch["kind"], data.get("config") or {}, existing=old_cfg)
+                except ValueError as e:
+                    conn.close()
+                    self._error(400, str(e))
+                    return
+                sets.append("config=?")
+                vals.append(json.dumps(new_cfg, ensure_ascii=False))
+            if sets:
+                sets.append("updated_at=?")
+                vals.append(int(time.time()))
+                vals.append(cid)
+                conn.execute("UPDATE alert_channels SET " + ", ".join(sets) + " WHERE id=?", vals)
+                conn.commit()
+            conn.close()
+            self._json(200, {"ok": True})
+            return
+        m = re.fullmatch(r"/api/stations/(\d+)", path)
+        if m:
+            if not self._require_auth():
+                return
+            data = self._read_json()
+            if not isinstance(data, dict):
+                self._error(400, "请求体无效")
+                return
+            sid = int(m.group(1))
+            conn = db()
+            st = station_by_id(conn, sid)
+            if st is None:
+                conn.close()
+                self._error(404, "站点不存在")
+                return
+            sets = []
+            vals = []
+            disable_alerts = False
+            if "name" in data:
+                name = str(data.get("name") or "").strip()
+                if not name or len(name) > 40:
+                    conn.close()
+                    self._error(400, "站点名称需为 1-40 个字符")
+                    return
+                dup = conn.execute(
+                    "SELECT id FROM stations WHERE lower(name)=lower(?) AND id<>?", (name, sid)
+                ).fetchone()
+                if dup:
+                    conn.close()
+                    self._error(400, "已有同名站点「%s」，请换一个名称" % name)
+                    return
+                sets.append("name=?"); vals.append(name)
+            if "enabled" in data:
+                enabled = 1 if data.get("enabled") else 0
+                sets.append("enabled=?"); vals.append(enabled)
+                if not enabled:
+                    disable_alerts = True
+            if not st["builtin"] and "base_url" in data:
+                try:
+                    base = normalize_site_url(data.get("base_url"), st["adapter"])
+                except AdapterError as e:
+                    conn.close()
+                    self._error(400, str(e))
+                    return
+                sets.append("base_url=?"); vals.append(base)
+            if "unit" in data:
+                unit = str(data.get("unit") or "").strip()[:16]
+                sets.append("unit=?"); vals.append(unit)
+            if "low_threshold" in data:
+                raw = data.get("low_threshold")
+                if raw in (None, ""):
+                    sets.append("low_threshold=NULL")
+                    disable_alerts = True
+                else:
+                    try:
+                        threshold = float(raw)
+                        if threshold < 0:
+                            raise ValueError
+                        sets.append("low_threshold=?"); vals.append(threshold)
+                    except (TypeError, ValueError):
+                        self._error(400, "低余额阈值必须是数字")
+                        conn.close(); return
+            if st["adapter"] in EXTERNAL_ADAPTERS:
+                if "token" in data and str(data.get("token") or "").strip():
+                    sets.append("token=?"); vals.append(_clean_token(str(data["token"])))
+                if "refresh_token" in data and str(data.get("refresh_token") or "").strip():
+                    sets.append("refresh_token=?"); vals.append(_clean_token(str(data["refresh_token"])))
+                if data.get("clear_token"):
+                    sets.append("token=''"); sets.append("refresh_token=''")
+            if sets:
+                sets.append("updated_at=?"); vals.append(int(time.time())); vals.append(sid)
+                conn.execute("UPDATE stations SET " + ", ".join(sets) + " WHERE id=?", vals)
+            if disable_alerts:
+                conn.execute("DELETE FROM alert_state WHERE station_id=?", (sid,))
+            if sets or disable_alerts:
+                conn.commit()
+            conn.close()
+            self._json(200, {"ok": True})
+            return
+        self._error(404, "not found")
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if not self._require_auth():
+            return
+        m = re.fullmatch(r"/api/stations/(\d+)", path)
+        if m:
+            code, err = delete_station(int(m.group(1)))
+            if err:
+                self._error(code, err)
+            else:
+                self._json(200, {"ok": True})
+            return
+        m = re.fullmatch(r"/api/alerts/channels/(\d+)", path)
+        if m:
+            cid = int(m.group(1))
+            conn = db()
+            ch = conn.execute("SELECT id FROM alert_channels WHERE id=?", (cid,)).fetchone()
+            if ch is None:
+                conn.close()
+                self._error(404, "通知渠道不存在")
+                return
+            conn.execute("DELETE FROM alert_state WHERE channel_id=?", (cid,))
+            conn.execute("DELETE FROM alert_channels WHERE id=?", (cid,))
+            conn.commit()
+            conn.close()
+            self._json(200, {"ok": True})
+            return
+        self._error(404, "not found")
+
+
+def main():
+    if not PANEL_PASSWORD:
+        print("RELAY_RADAR_PASSWORD is required", file=sys.stderr)
+        sys.exit(2)
+    os.umask(0o077)
+    init_db()
+    threading.Thread(target=auto_loop, name="auto-collector", daemon=True).start()
+    threading.Thread(target=alert_worker, name="alert-worker", daemon=True).start()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server.daemon_threads = True
+    print("Relay Radar listening on http://%s:%d (poll every %ss)" % (HOST, PORT, POLL_SECONDS), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        STOP.set()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
