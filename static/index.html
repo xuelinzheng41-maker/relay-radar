@@ -167,6 +167,12 @@ a { color: inherit; }
 .balance-unit { display: inline-block; color: var(--muted); font-size: 14px; font-weight: 500; margin-left: 5px; letter-spacing: 0; }
 .meta { color: var(--muted); font-size: 12px; min-height: 18px; line-height: 1.55; position: relative; z-index: 1; }
 .threshold { color: var(--faint); font-size: 11px; margin-top: 4px; position: relative; z-index: 1; }
+.usage-row { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.usage-chip { font-size: 11px; color: var(--faint); border: 1px solid var(--line); background: rgba(255,255,255,.025);
+  border-radius: 7px; padding: 2px 7px; white-space: nowrap; }
+.usage-chip b { color: var(--muted); font-weight: 650; }
+.usage-chip.warn { color: var(--amber); border-color: rgba(255,180,84,.28); background: rgba(255,180,84,.07); }
+.usage-chip.warn b { color: var(--amber); }
 .card-error { position: relative; z-index: 1; margin-top: 12px; padding: 8px 10px; border-radius: 9px; background: rgba(255,114,136,.075);
   color: #ff9aaa; border: 1px solid rgba(255,114,136,.16); font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
 .card-foot { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -233,6 +239,12 @@ a { color: inherit; }
 
 /* ---------- history ---------- */
 .hist-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 13px; }
+.hist-ranges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+.range-btn { height: 29px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.025);
+  color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.range-btn:hover { color: var(--text); border-color: var(--line-2); }
+.range-btn.active { color: #031911; border-color: transparent; background: linear-gradient(140deg,#a6f5d4,#3ddc97 55%,#25b98b); font-weight: 750; }
+.range-note { color: var(--faint); font-size: 11px; margin-left: auto; }
 .hist-chip { border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; color: var(--muted); font-size: 11px; background: rgba(255,255,255,.025); }
 .hist-chip b { color: var(--text); font-weight: 650; margin-left: 5px; }
 .chart-card { border: 1px solid var(--line); border-radius: 15px; padding: 12px 11px 7px; background: rgba(5,10,19,.34); margin-bottom: 17px; overflow: hidden; }
@@ -363,6 +375,7 @@ a { color: inherit; }
   let toastTimer = 0;
   let busy = false;
   let alertsData = null;
+  let historySeq = 0;
   let alertEditing = null;
   let alertAdding = false;
 
@@ -371,7 +384,7 @@ a { color: inherit; }
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
   const fmtNum = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
   const statusMeta = {
-    ok: ["正常", "ok"], low: ["余额偏低", "low"], unbound: ["未绑定", "unbound"],
+    ok: ["正常", "ok"], low: ["余额提醒", "low"], unbound: ["未绑定", "unbound"],
     pending: ["等待采集", "pending"], error: ["读取失败", "error"], auth: ["令牌失效", "auth"],
     paused: ["已暂停", "paused"],
   };
@@ -391,9 +404,10 @@ a { color: inherit; }
   };
   const alertKindLabel = { bark: "Bark", telegram: "Telegram", webhook: "Webhook" };
   const alertEventLabel = {
-    low_enter: "首次低余额", low_remind: "持续低余额", recovered: "余额恢复", test: "测试",
+    low_enter: "首次余额提醒", low_remind: "持续余额提醒", recovered: "余额恢复", test: "测试",
     auth_failed: "令牌失效", collect_failed: "读取失败", collect_recovered: "读取恢复",
   };
+  const histRangeLabel = { "24h": "24 小时", "7d": "7 天", "30d": "30 天" };
 
   function clearSession() {
     session = "";
@@ -455,6 +469,40 @@ a { color: inherit; }
     if (unit === "¥" || unit === "￥" || unit.toUpperCase() === "CNY") return "¥" + fmtNum(v);
     return fmtNum(v) + (unit ? " " + unit : "");
   }
+  function timeHM(ts) {
+    if (!ts) return "";
+    return new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  function reminderHtml(s) {
+    const parts = [];
+    if (s.low_threshold != null) parts.push("余额 ≤ " + fmtThreshold(s.low_threshold, s.unit));
+    if (s.days_threshold != null) parts.push("可用 < " + fmtNum(s.days_threshold) + " 天");
+    return parts.length ? `<div class="threshold">提醒：${esc(parts.join(" 或 "))}</div>` : "";
+  }
+  function usageHtml(s) {
+    const c = s.consumption;
+    if (!c || !["ok", "low"].includes(s.status) || s.balance == null) return "";
+    const f = c.forecast || {};
+    const unit = s.unit || "";
+    const chips = [];
+    const thrDays = s.days_threshold;
+    if (f.days_remaining != null) {
+      const low = f.low_by_days || (thrDays != null && f.eligible_for_alert && f.days_remaining < thrDays);
+      const prefix = f.confidence === "low" ? "试算 · 可用" : "可用";
+      const conf = f.confidence === "low" ? "早期数据试算，仅供参考" : (f.confidence === "medium" ? "中等置信度" : "高置信度");
+      chips.push(`<span class="usage-chip ${low ? "warn" : ""}" title="按近 ${esc(f.window_hours || 24)} 小时消耗速度估算；已观察 ${esc(f.observed_hours || 0)} 小时（${conf}）">${prefix} <b>${esc(fmtNum(f.days_remaining))}</b> 天</span>`);
+    } else if (f.reason === "no_recent_consumption") {
+      chips.push(`<span class="usage-chip">近 24h 无明显消耗</span>`);
+    } else if (f.reason === "insufficient_data" && s.samples > 0) {
+      chips.push(`<span class="usage-chip">消耗数据积累中</span>`);
+    }
+    const today = c.today || {};
+    if (today.spend > 0) {
+      const label = today.complete_from_start ? "今日" : (today.covered_from ? "今日（自 " + timeHM(today.covered_from) + "）" : "今日");
+      chips.push(`<span class="usage-chip">${esc(label)} −${esc(fmtThreshold(today.spend, unit))}</span>`);
+    }
+    return chips.length ? `<div class="usage-row">${chips.join("")}</div>` : "";
+  }
   function metaText(s) {
     const m = s.meta || {};
     if (s.status === "paused") return "监控已暂停，不参与自动采集与提醒";
@@ -496,8 +544,8 @@ a { color: inherit; }
     }
     const error = s.error && ["error", "auth"].includes(s.status)
       ? `<div class="card-error">${esc(s.error)}</div>` : "";
-    const threshold = s.low_threshold != null
-      ? `<div class="threshold">提醒线：低于 ${esc(fmtThreshold(s.low_threshold, s.unit))} 时标黄</div>` : "";
+    const threshold = isUnbound ? "" : reminderHtml(s);
+    const usage = usageHtml(s);
     let footer = "";
     if (isUnbound) {
       footer = `<div class="card-foot"><span class="stamp">绑定后自动采集</span><div class="card-actions"><button class="mini-btn accent" type="button" data-act="settings">填写 Token →</button></div></div>`;
@@ -524,7 +572,7 @@ a { color: inherit; }
       </div>
       <div class="balance-box"><div class="balance-kicker">${esc(kicker)}</div>${valueHtml}</div>
       <div class="meta">${esc(metaText(s))}</div>
-      ${threshold}${error}${footer}
+      ${usage}${threshold}${error}${footer}
     </article>`;
   }
 
@@ -583,6 +631,7 @@ a { color: inherit; }
 
   // ---------- modal ----------
   function closeModal() {
+    historySeq += 1;
     $("#modal").hidden = true;
     $("#modal-body").innerHTML = "";
     $("#modal-foot").hidden = true;
@@ -602,8 +651,10 @@ a { color: inherit; }
       const sm = statusMeta[s.status] || ["未知", "error"];
       const acc = accentOf[s.adapter] || "#7cc4ff";
       let form = `<div class="form-grid">
-        <div class="form-item"><label for="thr-${s.id}">低余额提醒阈值（可选）</label>
+        <div class="form-item"><label for="thr-${s.id}">低余额金额线（可选）</label>
           <input class="input" id="thr-${s.id}" type="number" step="any" placeholder="不设提醒" value="${s.low_threshold != null ? esc(s.low_threshold) : ""}"></div>
+        <div class="form-item"><label for="days-${s.id}">预计可用天数线（可选）</label>
+          <input class="input" id="days-${s.id}" type="number" step="0.5" min="0" max="365" placeholder="清空关闭" value="${s.days_threshold != null ? esc(s.days_threshold) : ""}"></div>
         <div class="form-item"><label for="unit-${s.id}">显示单位</label>
           <input class="input" id="unit-${s.id}" type="text" maxlength="16" value="${esc(s.unit || "")}" placeholder="如 积分 / $"></div>`;
       if (s.adapter === "bearlab" || s.adapter === "newapi") {
@@ -640,7 +691,7 @@ a { color: inherit; }
       </div>`;
     }).join("");
     const body = `<p class="note">外部站的 Token 从你浏览器里已登录的站点获取：按 F12 → Network → 找 <span class="help-code">/api/user/self</span> 或 <span class="help-code">/v1/me/points</span> 的请求 → 复制 <span class="help-code">Authorization</span> 中 Bearer 后面那串。Token 只提交到这个面板的后端，接口不会回显。</p>${rows}`;
-    openModal("站点设置", "绑定登录令牌、调整低余额提醒线。设置保存后只影响本面板。", body, "");
+    openModal("站点设置", "绑定登录令牌、调整余额与预计可用天数提醒规则。设置保存后只影响本面板。", body, "");
     if (focusId) {
       const row = $(`[data-setting-id="${focusId}"]`);
       if (row) setTimeout(() => row.scrollIntoView({ block: "center" }), 40);
@@ -652,10 +703,11 @@ a { color: inherit; }
     const btn = $(`[data-save="${id}"]`, row);
     const st = state.stations.find(s => s.id === id);
     const thrRaw = $(`#thr-${id}`, row).value.trim();
+    const daysRaw = $(`#days-${id}`, row).value.trim();
     const unit = $(`#unit-${id}`, row).value.trim();
     const enabledEl = $(`#enabled-${id}`, row);
     const enabled = enabledEl ? enabledEl.checked : true;
-    const body = { low_threshold: thrRaw === "" ? null : Number(thrRaw), unit, enabled };
+    const body = { low_threshold: thrRaw === "" ? null : Number(thrRaw), days_threshold: daysRaw === "" ? null : Number(daysRaw), unit, enabled };
     if (st.module === "external") {
       const tok = $(`#tok-${id}`, row);
       if (tok && tok.value.trim()) body.token = tok.value.trim();
@@ -668,6 +720,9 @@ a { color: inherit; }
       }
     }
     if (body.low_threshold != null && !Number.isFinite(body.low_threshold)) { showToast("提醒线必须是数字", true); return; }
+    if (body.days_threshold != null && (!Number.isFinite(body.days_threshold) || body.days_threshold <= 0 || body.days_threshold > 365)) {
+      showToast("预计可用天数提醒线需在 0–365 天之间，清空可关闭", true); return;
+    }
     btn.disabled = true; btn.textContent = "保存中…";
     try {
       await api("/api/stations/" + id, { method: "POST", body });
@@ -723,31 +778,73 @@ a { color: inherit; }
     out += `</svg>`;
     return out;
   }
-  async function openHistory(id) {
+  async function openHistory(id, range = "24h") {
+    const seq = ++historySeq;
     try {
-      const data = await api("/api/stations/" + id + "/history");
-      const st = data.station, rows = data.samples;
-      const ok = rows.filter(r => r.ok && r.balance != null);
-      const unit = st.unit || "";
-      let val = (v) => (unit === "$" || unit.toUpperCase() === "USD") ? "$" + fmtNum(v)
-        : (unit === "¥" || unit === "￥" || unit.toUpperCase() === "CNY") ? "¥" + fmtNum(v)
-        : fmtNum(v) + (unit ? " " + unit : "");
-      let chips = `<span class="hist-chip">记录<b>${rows.length}</b></span>`;
-      if (ok.length) {
-        const vals = ok.map(r => r.balance);
-        chips += `<span class="hist-chip">当前<b>${esc(val(vals[vals.length - 1]))}</b></span>
-          <span class="hist-chip">最低<b>${esc(val(Math.min(...vals)))}</b></span>
-          <span class="hist-chip">最高<b>${esc(val(Math.max(...vals)))}</b></span>`;
+      const data = await api("/api/stations/" + id + "/history?range=" + encodeURIComponent(range));
+      if (seq !== historySeq) return;
+      renderHistoryModal(data);
+    } catch (e) {
+      if (seq === historySeq) showToast(e.message || "读取历史失败", true);
+    }
+  }
+  function renderHistoryModal(data) {
+    const st = data.station, unit = st.unit || "";
+    const samples = data.samples || [];
+    const recent = data.recent || [];
+    const cons = data.consumption || {};
+    const val = (v) => fmtThreshold(v, unit);
+    const rangeBtns = Object.keys(histRangeLabel).map(r =>
+      `<button type="button" class="range-btn ${r === data.range ? "active" : ""}" data-hist-range="${r}" data-hist-id="${st.id}">${histRangeLabel[r]}</button>`
+    ).join("");
+    const sampled = (cons.successes || 0) > samples.length ? `曲线抽样 ${samples.length}/${cons.successes}` : `成功点 ${samples.length}`;
+    let chips = `<span class="hist-chip">区间记录<b>${cons.attempts || 0}</b></span>`;
+    if (data.low_balance != null) {
+      chips += `<span class="hist-chip">最低<b>${esc(val(data.low_balance))}</b></span>
+        <span class="hist-chip">最高<b>${esc(val(data.high_balance))}</b></span>`;
+    }
+    if (cons.spend != null) chips += `<span class="hist-chip">区间消耗<b>−${esc(val(cons.spend))}</b></span>`;
+    if (cons.increase > 0) chips += `<span class="hist-chip">充值/增加（不计消耗）<b>+${esc(val(cons.increase))}</b></span>`;
+    if (cons.avg_daily != null) chips += `<span class="hist-chip">按记录估算日均<b>−${esc(val(cons.avg_daily))}</b></span>`;
+    if (cons.observed_hours > 0) chips += `<span class="hist-chip">数据覆盖<b>${esc(fmtNum(cons.observed_hours))} 小时</b></span>`;
+    const table = recent.length ? `<div class="subhead" style="margin-top:4px;padding-top:13px"><h4>最近采集记录</h4><span>按时间倒序 · 最多 16 条</span></div>
+      <table class="hist-table"><thead><tr><th>时间</th><th>余额</th><th>状态 / 错误</th></tr></thead><tbody>
+      ${recent.map(r => `<tr><td>${esc(clock(r.ts))}</td><td class="num">${r.ok && r.balance != null ? esc(val(r.balance)) : "—"}</td>
+        <td>${r.ok ? `<span class="ok">成功</span>` : `<span class="err-text">${esc(r.error || "读取失败")}</span>`}</td></tr>`).join("")}</tbody></table>` : "";
+    const chart = samples.length ? `<div class="chart-card">${chartSvg(samples, unit)}</div>`
+      : `<div class="chart-card"><div class="chart-empty">该时间范围内还没有成功的余额记录。</div></div>`;
+    const body = `<div class="hist-ranges">${rangeBtns}<span class="range-note">${esc(sampled)} · 曲线仅显示成功点</span></div>
+      <div class="hist-summary">${chips}</div>
+      ${chart}
+      ${table || `<p class="note">该时间范围内还没有采集记录。</p>`}`;
+    openModal(st.name + " · 余额历史", "按时间范围查看余额曲线、区间消耗与最近采集；充值/增加只单独显示，不计入消耗。", body,
+      `<button class="btn ghost" type="button" data-history-csv="${st.id}" data-hist-range="${data.range}">下载 CSV</button>
+       <button class="btn primary" type="button" data-close-modal>关闭</button>`);
+  }
+  async function downloadHistoryCsv(id, range) {
+    try {
+      const headers = {};
+      if (session) headers.Authorization = "Bearer " + session;
+      const res = await fetch("/api/stations/" + id + "/history.csv?range=" + encodeURIComponent(range), { headers });
+      if (res.status === 401) {
+        clearSession(); showLogin("会话已过期，请重新登录。"); return;
       }
-      const recent = rows.slice().reverse().slice(0, 16);
-      const table = recent.length ? `<table class="hist-table"><thead><tr><th>时间</th><th>余额</th><th>状态 / 错误</th></tr></thead><tbody>
-        ${recent.map(r => `<tr><td>${esc(clock(r.ts))}</td><td class="num">${r.ok && r.balance != null ? esc(val(r.balance)) : "—"}</td>
-          <td>${r.ok ? `<span class="ok">成功</span>` : `<span class="err-text">${esc(r.error || "读取失败")}</span>`}</td></tr>`).join("")}</tbody></table>` : "";
-      const body = `<div class="hist-summary">${chips}</div>
-        <div class="chart-card">${chartSvg(rows, unit)}</div>${table}`;
-      openModal(st.name + " · 余额历史", "每次采集都会留下一条记录；曲线只画成功的余额。", body,
-        `<button class="btn primary" type="button" data-close-modal>关闭</button>`);
-    } catch (e) { showToast(e.message || "读取历史失败", true); }
+      if (!res.ok) {
+        let msg = "HTTP " + res.status;
+        try { msg = (await res.json()).error || msg; } catch (e) {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") || "";
+      const mm = cd.match(/filename="([^"]+)"/);
+      const filename = mm ? mm[1] : `relay-radar-${id}-${range}.csv`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("CSV 已开始下载：" + filename);
+    } catch (e) { showToast(e.message || "导出失败", true); }
   }
 
   // ---------- add station ----------
@@ -759,6 +856,7 @@ a { color: inherit; }
       token: ($("#add-token")?.value || "").trim(),
       refresh_token: ($("#add-refresh")?.value || "").trim(),
       low_threshold: ($("#add-threshold")?.value || "").trim(),
+      days_threshold: ($("#add-days")?.value || "").trim(),
     };
   }
   function syncAddAdapterFields() {
@@ -784,7 +882,9 @@ a { color: inherit; }
           <input class="input token" id="add-refresh" type="password" placeholder="粘贴 refresh_token，可自动续期" autocomplete="new-password" spellcheck="false"></div>
         <div class="form-item"><label for="add-threshold">低余额提醒线（可选）</label>
           <input class="input" id="add-threshold" type="number" step="any" min="0" placeholder="不设提醒"></div>
-        <div class="form-item"><label>显示单位</label>
+        <div class="form-item"><label for="add-days">预计可用天数线（可选）</label>
+          <input class="input" id="add-days" type="number" step="0.5" min="0" max="365" value="3" placeholder="清空关闭"></div>
+        <div class="form-item full"><label>显示单位</label>
           <div class="note" style="margin:8px 0 0">NewAPI 自动按站点配置显示 ¥ / $ / 其它；Sub2API 按 $ 显示。</div></div>
       </div>
       <div id="add-test-result" class="test-result" role="status"></div>
@@ -792,7 +892,7 @@ a { color: inherit; }
         <button class="btn ghost" type="button" data-add-test>测试连接</button>
         <button class="btn primary" type="button" data-add-save>保存站点</button>
       </div>
-      <p class="note" style="margin-top:13px">地址填站点根地址，不要带 <span class="help-code">/v1</span> 或 <span class="help-code">/api/v1</span>。<br>NewAPI 系读取 <span class="help-code">/api/user/self</span> 的 quota 并按 <span class="help-code">/api/status</span> 的 quota_per_unit + 币种换算；既支持 Bearer Access Token，也支持登录助手自动填入的 <span class="help-code">{"cookie":"…","user_id":"…"}</span> 凭据。Sub2API 系读取 <span class="help-code">/api/v1/auth/me</span> 的 balance。<br>已有 <a class="help-link" href="/login-helper.zip" download="relay-radar-login-helper.zip">新版 v0.2.1 通用登录助手</a>？先登录中转站，再点扩展「读取并导入」，会自动识别类型并添加或更新站点。</p>`;
+      <p class="note" style="margin-top:13px">地址填站点根地址，不要带 <span class="help-code">/v1</span> 或 <span class="help-code">/api/v1</span>。<br>NewAPI 系读取 <span class="help-code">/api/user/self</span> 的 quota 并按 <span class="help-code">/api/status</span> 的 quota_per_unit + 币种换算；既支持 Bearer Access Token，也支持登录助手自动填入的 <span class="help-code">{"cookie":"…","user_id":"…"}</span> 凭据。Sub2API 系读取 <span class="help-code">/api/v1/auth/me</span> 的 balance。<br>「预计可用天数线」按近 24 小时消耗速度估算，无消耗或数据不足不会触发；「低余额提醒线」始终作为金额兜底。<br>已有 <a class="help-link" href="/login-helper.zip" download="relay-radar-login-helper.zip">新版 v0.2.1 通用登录助手</a>？先登录中转站，再点扩展「读取并导入」，会自动识别类型并添加或更新站点。</p>`;
     openModal("新增中转站", "把一个新的 NewAPI 系或 Sub2API 系外部站接入总览。", body, "");
     setTimeout(() => { syncAddAdapterFields(); try { $("#add-name").focus(); } catch (e) {} }, 30);
   }
@@ -824,7 +924,16 @@ a { color: inherit; }
       threshold = Number(f.low_threshold);
       if (!Number.isFinite(threshold) || threshold < 0) { showToast("低余额提醒线必须是非负数字", true); return; }
     }
-    const body = { name: f.name, adapter: f.adapter, base_url: f.base_url, token: f.token, low_threshold: threshold };
+    let daysThreshold = 3;
+    if (f.days_threshold === "") daysThreshold = null;
+    else {
+      daysThreshold = Number(f.days_threshold);
+      if (!Number.isFinite(daysThreshold) || daysThreshold <= 0 || daysThreshold > 365) {
+        showToast("预计可用天数提醒线需在 0–365 天之间，清空可关闭", true); return;
+      }
+    }
+    const body = { name: f.name, adapter: f.adapter, base_url: f.base_url, token: f.token,
+                   low_threshold: threshold, days_threshold: daysThreshold };
     if (f.adapter === "sub2api" && f.refresh_token) body.refresh_token = f.refresh_token;
     const btn = $("[data-add-save]");
     btn.disabled = true; btn.textContent = "保存中…";
@@ -894,13 +1003,14 @@ a { color: inherit; }
     const showForm = alertAdding || editing;
     const cooldownMin = Math.max(1, Math.round((alertsData.cooldown_seconds || 0) / 60));
     let html = `<div class="alert-rule">
-      <span class="rule-chip">余额 ≤ 提醒线：首次提醒，持续偏低每 ${cooldownMin} 分钟冷却</span>
+      <span class="rule-chip">余额规则：金额 ≤ 线 或 预计可用 &lt; 天数线</span>
+      <span class="rule-chip">持续触发：每 ${cooldownMin} 分钟冷却</span>
       <span class="rule-chip">令牌失效：立即通知</span>
       <span class="rule-chip">读取失败：连续 ${alertsData.health_fail_threshold || 2} 次后通知</span>
       <span class="rule-chip">恢复正常：通知一次</span>
       <span class="rule-chip">失败重试：${alertsData.max_attempts || 3} 次（退避）</span>
     </div>
-    <p class="note">余额提醒线在「站点设置」或「新增站点」里设置；余额、读取失败和令牌失效的状态互相独立，均在采集完成后异步发送，不拖慢刷新。密钥只保存在后端，不会回显。</p>`;
+    <p class="note">金额线/可用天数线在「站点设置」或「新增站点」里设置；可用天数按近 24h 消耗速度估算，数据不足或无明显消耗不会按天数触发，金额线作为兜底。余额、读取失败和令牌失效的状态互相独立，均在采集完成后异步发送，密钥只保存在后端。</p>`;
     if (showForm) {
       const isEdit = !!editing;
       const kind = isEdit ? editing.kind : "bark";
@@ -1142,13 +1252,19 @@ a { color: inherit; }
       if (inp) { inp.value = tgChat.dataset.tgChat; showToast("已填入 Chat ID：" + tgChat.dataset.tgChat); }
       return;
     }
+    const histRange = e.target.closest("[data-hist-range][data-hist-id]");
+    if (histRange) { openHistory(Number(histRange.dataset.histId), histRange.dataset.histRange); return; }
     if (e.target.closest("[data-close-modal]")) closeModal();
   });
   $("#modal-body").addEventListener("change", (e) => {
     if (e.target.id === "add-adapter") syncAddAdapterFields();
     else if (e.target.id === "alert-kind") syncAlertKindFields();
   });
-  $("#modal-foot").addEventListener("click", (e) => { if (e.target.closest("[data-close-modal]")) closeModal(); });
+  $("#modal-foot").addEventListener("click", (e) => {
+    const csvBtn = e.target.closest("[data-history-csv]");
+    if (csvBtn) { downloadHistoryCsv(Number(csvBtn.dataset.historyCsv), csvBtn.dataset.histRange || "24h"); return; }
+    if (e.target.closest("[data-close-modal]")) closeModal();
+  });
   document.addEventListener("click", (e) => { if (e.target.closest("[data-close-modal]")) closeModal(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#modal").hidden) closeModal(); });
 

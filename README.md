@@ -3,11 +3,12 @@
 一个页面看清多个 AI 中转站的余额，也能同时看自部署网关的账号积分。  
 **Python 3.10+ 标准库 + SQLite，零第三方依赖，单个进程即可运行。**
 
-支持外部中转站（NewAPI / Sub2API 系）与自部署服务，内置余额历史、低余额/恢复通知、Bark / Telegram / Webhook 推送，以及一个通用的浏览器登录助手。
+支持外部中转站（NewAPI / Sub2API 系）与自部署服务，内置消耗账本与耗尽预测、可用天数提醒、历史曲线、异常/恢复通知、Bark / Telegram / Webhook 推送，以及一个通用的浏览器登录助手。
 
 ## 功能特性
 
 - **统一余额总览**：外部中转站 + 自部署服务分组卡片，5 分钟自动采集，支持单站/全部手动刷新
+- **消耗账本 + 耗尽预测**：相邻成功样本做差，余额下降计为消耗，充值/赠送单独识别且不计入负消耗；展示今日/本月消耗、区间日均、按近 24h 速度估算的预计可用天数（数据不足或无明显消耗时明确标注，不硬算）
 - **通用外部站适配**：
   - `newapi`：`/api/user/self` 的 `quota`，按 `/api/status` 的 `quota_per_unit` + `quota_display_type`（CNY / USD / CUSTOM / TOKENS）换算
   - `sub2api`：`/api/v1/auth/me` 的 `balance`，支持 `refresh_token` 自动续期
@@ -15,11 +16,11 @@
 - **自定义管理**：顶部「新增站点」可填地址/Token，先「测试连接」再保存；支持暂停监控、启用、删除自定义站点
 - **通知中心**：
   - 渠道：Bark、Telegram、Webhook
-  - 余额：低余额首次提醒、持续偏低冷却提醒（默认 60 分钟）、余额恢复提醒
+  - 余额：金额 ≤ 阈值 **或** 预计可用天数 < 阈值；首次提醒、持续触发冷却提醒（默认 60 分钟）、恢复提醒。天数规则需足够历史（默认 ≥2h 且≥3 点）；金额线可作为兜底
   - 采集健康：令牌失效（401/403）立即通知；网络/解析等读取失败连续 2 次后通知；恢复正常通知一次；持续失败按冷却时间再提醒
   - 失败重试 3 次（指数退避），发送日志（最近 2000 条），每个渠道可测试发送
   - Telegram 支持自动检测 Chat ID（`getMe` + `getUpdates`）
-- **历史曲线**：每次采集留快照，卡片「历史」查看趋势图和最近记录
+- **历史曲线与 CSV**：每次采集留快照，卡片「历史」支持 24 小时 / 7 天 / 30 天，展示区间消耗、充值、日均、最低/最高与最近记录，并可导出 CSV（90 天保留）
 - **外部请求容错**：代理 GET 网络错误最多重试 3 次（指数退避），鉴权失败不重试
 - **通用登录助手（Chrome / Edge，MV3）**：登录 NewAPI / Sub2API 站点后一键识别并导入凭据，不保存令牌
 - **内置适配器**：BearLab（quota→CNY 换算）、TokenFree（账户余额与积分分离）、WorkBuddy2API、Qoder2API
@@ -87,6 +88,10 @@ sudo systemctl enable --now relay-radar
 | `RELAY_RADAR_ALERT_COOLDOWN_SECONDS` | `3600` | 持续低余额重复提醒冷却 |
 | `RELAY_RADAR_ALERT_RETRY_BASE_SECONDS` | `0.5` | 通知发送失败重试退避基数（秒） |
 | `RELAY_RADAR_HEALTH_FAIL_THRESHOLD` | `2` | 非鉴权类读取失败连续多少次后通知 |
+| `RELAY_RADAR_FORECAST_MIN_SECONDS` | `3600` | 计算可用天数所需的最短观察时长（秒），且至少 3 个采样点 |
+| `RELAY_RADAR_FORECAST_ALERT_MIN_SECONDS` | `7200` | 允许按天数触发提醒的最短观察时长（秒） |
+| `RELAY_RADAR_SAMPLE_RETENTION_DAYS` | `90` | 采样历史保留天数 |
+| `RELAY_RADAR_SAMPLE_MAX_PER_STATION` | `60000` | 每站最大采样条数安全上限 |
 | `RELAY_RADAR_WB_CONFIG` | `/opt/workbuddy2api-panel/config.json` | WorkBuddy2API 配置文件（读取其中 `api_key`） |
 | `RELAY_RADAR_WB_URL` | `http://127.0.0.1:7863` | WorkBuddy2API 网关地址 |
 | `RELAY_RADAR_QODER_ACCOUNTS` | `/opt/qoder2api-hub/accounts` | Qoder2API 账号 JSON 目录（读取 `credits`） |
@@ -101,17 +106,18 @@ sudo systemctl enable --now relay-radar
 1. 顶栏「＋ 新增站点」
 2. 选择类型（`NewAPI 系` / `Sub2API 系`），填站点根地址（不要带 `/v1` 或 `/api/v1`）和 Access Token
 3. 先点「测试连接」，成功后保存
-4. 需要提醒时在「站点设置」里填低余额阈值
+4. 需要提醒时在「站点设置」里填低余额金额线，和/或预计可用天数线（新增站点默认 3 天）
+5. 卡片会显示预计可用天数（早期样本会标注“试算”）、今日消耗；点「历史」可切换 24h/7d/30d 并下载 CSV
 
 ### 通知中心
 
 1. 「通知」→「＋ 新增渠道」
 2. 选择 Bark / Telegram / Webhook，填对应凭据并启用
 3. 点「测试」确认收到测试消息
-4. 给站点设置低余额提醒线后：
-   - 首次低于/等于提醒线 → 提醒
-   - 持续偏低 → 冷却时间后再次提醒
-   - 恢复到提醒线以上 → 恢复通知
+4. 给站点设置提醒规则后：
+   - 当前余额 ≤ 金额线，或预计可用天数 < 天数线 → 余额提醒
+   - 持续触发 → 冷却时间后再次提醒
+   - 恢复到规则以上 → 余额恢复通知
 5. 发送记录可在通知中心查看；Webhook payload 包含 `event`、`station`、`balance_display`、`threshold` 等字段
 
 Telegram 配置：先在 Telegram 里给 Bot 发一条 `/start` 消息，面板填 Bot Token 后点「自动检测 Chat ID」，选择会话保存即可。
@@ -164,7 +170,6 @@ pwsh scripts/build-helper.ps1      # Windows PowerShell
 
 ## 已知限制 / Roadmap
 
-- [ ] 历史曲线 24h / 7d / 30d 切换与 90 天数据保留
 - [ ] 采集失败退避（当前每 5 分钟轮询）
 - [ ] NewAPI / Sub2API 分组倍率监控与异动提醒
 - [ ] Token / 通知凭据主密钥加密与密钥轮换
@@ -176,6 +181,7 @@ pwsh scripts/build-helper.ps1      # Windows PowerShell
 
 ```bash
 python3 tests/test_health_alerts.py
+python3 tests/test_consumption.py
 ```
 
 ## License

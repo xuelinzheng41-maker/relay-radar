@@ -8,6 +8,8 @@ sessions and balance samples.
 from __future__ import annotations
 
 import hmac
+import csv
+import io
 import json
 import mimetypes
 import os
@@ -45,6 +47,18 @@ ALERT_RETRY_BASE_SECONDS = max(0.0, float(os.environ.get("RELAY_RADAR_ALERT_RETR
 EXTERNAL_HTTP_ATTEMPTS = max(1, int(os.environ.get("RELAY_RADAR_NET_RETRIES", "3")))
 EXTERNAL_HTTP_BACKOFF_SECONDS = max(0.0, float(os.environ.get("RELAY_RADAR_NET_RETRY_BASE", "0.8")))
 HEALTH_FAIL_THRESHOLD = max(1, int(os.environ.get("RELAY_RADAR_HEALTH_FAIL_THRESHOLD", "2")))
+FORECAST_WINDOW_SECONDS = 86400
+FORECAST_MIN_SPAN_SECONDS = max(600, int(os.environ.get("RELAY_RADAR_FORECAST_MIN_SECONDS", "3600")))
+FORECAST_ALERT_MIN_SPAN_SECONDS = max(
+    FORECAST_MIN_SPAN_SECONDS,
+    int(os.environ.get("RELAY_RADAR_FORECAST_ALERT_MIN_SECONDS", "7200")),
+)
+SAMPLE_RETENTION_DAYS = max(7, int(os.environ.get("RELAY_RADAR_SAMPLE_RETENTION_DAYS", "90")))
+SAMPLE_MAX_PER_STATION = max(5000, int(os.environ.get("RELAY_RADAR_SAMPLE_MAX_PER_STATION", "60000")))
+DEFAULT_DAYS_THRESHOLD = 3.0
+RANGE_SECONDS = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
+RANGE_LABELS = {"24h": "24 小时", "7d": "7 天", "30d": "30 天"}
+MAX_CHART_POINTS = 360
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
 REFRESH_LOCK = threading.Lock()
@@ -79,6 +93,7 @@ CREATE TABLE IF NOT EXISTS stations (
   refresh_token TEXT NOT NULL DEFAULT '',
   unit TEXT NOT NULL DEFAULT '',
   low_threshold REAL,
+  days_threshold REAL DEFAULT 3,
   enabled INTEGER NOT NULL DEFAULT 1,
   sort INTEGER NOT NULL DEFAULT 0,
   builtin INTEGER NOT NULL DEFAULT 0,
@@ -99,6 +114,7 @@ CREATE TABLE IF NOT EXISTS samples (
   error_kind TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_samples_station_id ON samples(station_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_samples_station_ts ON samples(station_id, ts);
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   created_at INTEGER NOT NULL,
@@ -182,6 +198,11 @@ def init_db() -> None:
         ",".join("?" for _ in BUILTIN_ADAPTERS),
         tuple(sorted(BUILTIN_ADAPTERS)),
     )
+    # v0.4: optional forecast-based alert threshold (days of remaining balance).
+    scols = [r[1] for r in conn.execute("PRAGMA table_info(stations)").fetchall()]
+    if "days_threshold" not in scols:
+        conn.execute("ALTER TABLE stations ADD COLUMN days_threshold REAL DEFAULT 3")
+        conn.commit()
     # v0.2 alert_state had one state per (station, channel) for balance alerts.
     # v0.3 adds independent health/collection states, keyed by scope.
     ast_cols = [r[1] for r in conn.execute("PRAGMA table_info(alert_state)").fetchall()]
@@ -685,8 +706,8 @@ EXTERNAL_ADAPTERS = set(TOKEN_ADAPTERS)
 
 ALERT_KINDS = {"bark", "telegram", "webhook"}
 EVENT_LABELS = {
-    "low_enter": "首次低余额",
-    "low_remind": "持续低余额提醒",
+    "low_enter": "首次余额提醒",
+    "low_remind": "持续余额提醒",
     "recovered": "余额恢复",
     "auth_failed": "令牌失效",
     "collect_failed": "读取失败",
@@ -804,18 +825,40 @@ def _record_alert_log(channel, event: str, station, title: str, ok: bool,
     conn.close()
 
 
-def build_balance_alert(event: str, station, balance: float, ts: int) -> tuple[str, str]:
+def build_balance_alert(event: str, station, balance: float, ts: int,
+                        forecast: dict | None = None, reasons: set | None = None) -> tuple[str, str]:
     name = station["name"]
     unit = station["unit"] or ""
     disp = fmt_balance(balance, unit) or fmt_number(balance)
-    threshold = fmt_balance(station["low_threshold"], unit) or ""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    forecast = forecast or {}
+    reasons = set(reasons or [])
+    days = forecast.get("days_remaining")
+    amount_thr = station["low_threshold"]
+    days_thr = station["days_threshold"]
     if event == "recovered":
         title = "余额已恢复 · " + name
-        body = "%s 的余额已恢复：%s（提醒线 %s）\n时间：%s" % (name, disp, threshold, when)
+        lines = ["%s 的余额提醒已恢复。" % name, "当前余额：%s" % disp]
+        if days is not None:
+            lines.append("预计可用：%.1f 天（按近 %d 小时消耗速度）" % (days, forecast.get("window_hours", 24)))
+        elif forecast.get("reason") == "no_recent_consumption":
+            lines.append("近 24 小时无明显消耗")
+        else:
+            lines.append("预计可用天数：暂无法估算")
+        lines.append("时间：%s" % when)
+        body = "\n".join(lines)
     else:
-        title = ("余额偏低 · " if event == "low_enter" else "余额仍偏低 · ") + name
-        body = "%s 当前余额：%s\n提醒线：%s（余额 ≤ 提醒线时触发）\n时间：%s" % (name, disp, threshold, when)
+        title = ("余额提醒 · " if event == "low_enter" else "余额仍紧张 · ") + name
+        parts = []
+        if "amount" in reasons and amount_thr is not None:
+            parts.append("- 当前余额 %s ≤ 提醒线 %s" % (disp, fmt_balance(amount_thr, unit) or ""))
+        if "days" in reasons and days is not None:
+            parts.append("- 预计可用 %.1f 天 < 提醒线 %.1f 天" % (days, float(days_thr)))
+        lines = ["%s 触发余额提醒：" % name] + parts
+        if days is not None:
+            lines.append("预计可用：%.1f 天（按近 %d 小时消耗速度）" % (days, forecast.get("window_hours", 24)))
+        lines.append("时间：%s" % when)
+        body = "\n".join(lines)
     return title, body
 
 
@@ -834,13 +877,26 @@ def process_alert_event(ev: dict) -> None:
             conn.execute("DELETE FROM alert_state WHERE station_id=?", (station_id,))
             conn.commit()
             return
-        if not st["enabled"] or st["low_threshold"] is None:
+        if not st["enabled"]:
             conn.execute("DELETE FROM alert_state WHERE station_id=?", (station_id,))
             conn.commit()
             return
+        amount_thr = st["low_threshold"]
+        days_thr = st["days_threshold"]
+        # IMPORTANT: only clear the balance scope here; health alerts have their own scope.
+        if amount_thr is None and days_thr is None:
+            conn.execute("DELETE FROM alert_state WHERE station_id=? AND scope='balance'", (station_id,))
+            conn.commit()
+            return
         channels = conn.execute("SELECT * FROM alert_channels WHERE enabled=1 ORDER BY id").fetchall()
-        low = balance <= float(st["low_threshold"])
         now = int(time.time())
+        forecast = compute_forecast(conn, st, balance, now) if days_thr is not None else None
+        reasons = []
+        if amount_thr is not None and balance <= float(amount_thr):
+            reasons.append("amount")
+        if days_thr is not None and forecast and forecast.get("low_by_days"):
+            reasons.append("days")
+        low = bool(reasons)
         for ch in channels:
             row = conn.execute(
                 "SELECT state,last_notified_at FROM alert_state WHERE station_id=? AND channel_id=? AND scope='balance'",
@@ -858,7 +914,7 @@ def process_alert_event(ev: dict) -> None:
                 action = "recovered"
             if action is None:
                 continue
-            title, body = build_balance_alert(action, st, balance, ts)
+            title, body = build_balance_alert(action, st, balance, ts, forecast, set(reasons) if low else None)
             payload = {
                 "event": action, "event_label": EVENT_LABELS.get(action, action),
                 "title": title, "message": body,
@@ -866,7 +922,12 @@ def process_alert_event(ev: dict) -> None:
                     "id": st["id"], "name": st["name"], "adapter": st["adapter"],
                     "balance": balance, "balance_display": fmt_balance(balance, st["unit"]),
                     "threshold": st["low_threshold"], "unit": st["unit"],
+                    "days_threshold": st["days_threshold"],
+                    "days_remaining": forecast.get("days_remaining") if forecast else None,
                 },
+                "triggers": reasons if low else [],
+                "forecast_confidence": forecast.get("confidence") if forecast else None,
+                "forecast_observed_hours": forecast.get("observed_hours") if forecast else None,
                 "timestamp": ts,
                 "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
                 "source": "relay-radar",
@@ -1173,11 +1234,12 @@ def _store_sample(station_id: int, ok: bool, balance=None, detail=None, error=No
          error[:500] if error else None, error_kind),
     )
     conn.commit()
-    # don't let the sample table grow without limit (keep ~6000 per station)
+    # 90-day retention by default, with a generous per-station safety cap.
+    conn.execute("DELETE FROM samples WHERE ts < ?", (ts - SAMPLE_RETENTION_DAYS * 86400,))
     conn.execute(
         "DELETE FROM samples WHERE station_id=? AND id NOT IN ("
-        "SELECT id FROM samples WHERE station_id=? ORDER BY id DESC LIMIT 6000)",
-        (station_id, station_id),
+        "SELECT id FROM samples WHERE station_id=? ORDER BY id DESC LIMIT ?)",
+        (station_id, station_id, SAMPLE_MAX_PER_STATION),
     )
     conn.commit()
     conn.close()
@@ -1281,11 +1343,134 @@ def fmt_balance(v, unit: str) -> str | None:
     return (num + " " + unit).strip() if unit else num
 
 
+def _local_day_start(ts: int) -> int:
+    tm = time.localtime(ts)
+    return int(time.mktime((tm.tm_year, tm.tm_mon, tm.tm_mday, 0, 0, 0, 0, 0, -1)))
+
+
+def _local_month_start(ts: int) -> int:
+    tm = time.localtime(ts)
+    return int(time.mktime((tm.tm_year, tm.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+
+
+def _window_flow(conn, station_id: int, start: int, end: int, base_max_age: int = 7200) -> dict:
+    """Compute balance decrease (consumption) and increase (top-ups) in [start, end].
+
+    A sample just before the boundary is used as a baseline when available. If
+    it is older than base_max_age (e.g. long pause / app was off), it is ignored
+    and coverage starts at the first success inside the window. Positive deltas
+    are top-ups / credits, never negative consumption.
+    """
+    base = conn.execute(
+        "SELECT ts,balance FROM samples WHERE station_id=? AND ok=1 AND balance IS NOT NULL"
+        " AND ts<? ORDER BY ts DESC,id DESC LIMIT 1",
+        (station_id, start),
+    ).fetchone()
+    if base is not None and (start - int(base["ts"]) > base_max_age or int(base["ts"]) > start):
+        base = None
+    rows = conn.execute(
+        "SELECT ts,balance FROM samples WHERE station_id=? AND ok=1 AND balance IS NOT NULL"
+        " AND ts>=? AND ts<=? ORDER BY ts,id",
+        (station_id, start, end),
+    ).fetchall()
+    spend = 0.0
+    increase = 0.0
+    if base is not None:
+        prev = float(base["balance"])
+        seq = rows
+    else:
+        seq = rows[1:] if rows else []
+        prev = float(rows[0]["balance"]) if rows else None
+    for r in seq:
+        b = float(r["balance"])
+        if prev is not None:
+            if b < prev - 1e-12:
+                spend += prev - b
+            elif b > prev + 1e-12:
+                increase += b - prev
+        prev = b
+    first_ts = int(rows[0]["ts"]) if rows else None
+    last_ts = int(rows[-1]["ts"]) if rows else None
+    ref_ts = int(base["ts"]) if base is not None else first_ts
+    observed = max(0, last_ts - ref_ts) if (last_ts is not None and ref_ts is not None) else 0
+    return {
+        "spend": spend, "increase": increase, "observed_seconds": observed,
+        "points": len(rows) + (1 if base is not None else 0), "samples": len(rows),
+        "first_ts": first_ts, "last_ts": last_ts, "baseline_used": base is not None,
+    }
+
+
+def _flow_summary(flow: dict, start: int) -> dict:
+    obs_h = flow["observed_seconds"] / 3600.0
+    avg_daily = None
+    if obs_h >= 0.5:
+        avg_daily = flow["spend"] / (obs_h / 24.0)
+    has_rows = flow["first_ts"] is not None
+    return {
+        "spend": round(flow["spend"], 8), "increase": round(flow["increase"], 8),
+        "observed_hours": round(obs_h, 2), "points": flow["points"],
+        "avg_daily": round(avg_daily, 6) if avg_daily is not None else None,
+        "covered_from": (start if flow["baseline_used"] else flow["first_ts"]) if has_rows else None,
+        "complete_from_start": bool(flow["baseline_used"] and has_rows),
+    }
+
+
+def compute_forecast(conn, st, balance, now: int) -> dict:
+    flow = _window_flow(conn, st["id"], now - FORECAST_WINDOW_SECONDS, now)
+    obs = flow["observed_seconds"]
+    points = flow["points"]
+    spend = flow["spend"]
+    out = {
+        "window_hours": FORECAST_WINDOW_SECONDS // 3600, "observed_hours": round(obs / 3600.0, 2),
+        "points": points, "spend": round(spend, 8), "increase": round(flow["increase"], 8),
+        "hourly_burn": None, "daily_burn": None, "days_remaining": None,
+        "reason": "insufficient_data", "confidence": "none", "eligible_for_alert": False,
+        "days_threshold": st["days_threshold"], "low_by_days": False,
+        "alert_min_hours": FORECAST_ALERT_MIN_SPAN_SECONDS / 3600.0,
+    }
+    if points < 3 or obs < FORECAST_MIN_SPAN_SECONDS:
+        return out
+    if spend <= 1e-12:
+        out.update({"hourly_burn": 0.0, "daily_burn": 0.0, "reason": "no_recent_consumption",
+                    "confidence": "high" if obs >= 86400 else "medium" if obs >= 21600 else "low"})
+        return out
+    hourly = spend / (obs / 3600.0)
+    days = None
+    if balance is not None:
+        days = max(float(balance), 0.0) / hourly / 24.0
+    eligible = obs >= FORECAST_ALERT_MIN_SPAN_SECONDS and days is not None
+    confidence = "high" if obs >= 86400 else ("medium" if obs >= 21600 else "low")
+    out.update({
+        "hourly_burn": round(hourly, 8), "daily_burn": round(hourly * 24.0, 6),
+        "days_remaining": round(days, 4) if days is not None else None,
+        "reason": "ok", "confidence": confidence, "eligible_for_alert": bool(eligible),
+    })
+    if (eligible and st["days_threshold"] is not None and days is not None
+            and days < float(st["days_threshold"])):
+        out["low_by_days"] = True
+    return out
+
+
+def compute_consumption(conn, st, balance, now: int) -> dict:
+    day_start = _local_day_start(now)
+    month_start = _local_month_start(now)
+    today = _flow_summary(_window_flow(conn, st["id"], day_start, now), day_start)
+    month = _flow_summary(_window_flow(conn, st["id"], month_start, now), month_start)
+    week_start = now - 7 * 86400
+    week = _flow_summary(_window_flow(conn, st["id"], week_start, now), week_start)
+    return {
+        "unit": st["unit"] or "",
+        "forecast": compute_forecast(conn, st, balance, now),
+        "today": today, "month": month, "week": week,
+    }
+
+
 def overview_payload():
     conn = db()
     rows = conn.execute("SELECT * FROM stations ORDER BY sort,id").fetchall()
     latest_attempt_at = 0
     stations = []
+    now = int(time.time())
     for st in rows:
         sid = st["id"]
         last_attempt = conn.execute(
@@ -1297,6 +1482,8 @@ def overview_payload():
             (sid,),
         ).fetchone()
         count = conn.execute("SELECT COUNT(*) c FROM samples WHERE station_id=?", (sid,)).fetchone()["c"]
+        bal = last_ok["balance"] if last_ok else None
+        cons = compute_consumption(conn, st, bal, now)
         configured = not (st["adapter"] in EXTERNAL_ADAPTERS and not _clean_token(st["token"]))
         enabled = bool(st["enabled"])
         status = "pending"
@@ -1313,9 +1500,9 @@ def overview_payload():
             error_kind = last_attempt["error_kind"]
             status = "auth" if error_kind == "auth" else "error"
         else:
-            bal = last_ok["balance"] if last_ok else None
             threshold = st["low_threshold"]
-            status = "low" if threshold is not None and bal is not None and bal <= threshold else "ok"
+            amount_low = threshold is not None and bal is not None and float(bal) <= float(threshold)
+            status = "low" if (amount_low or cons["forecast"].get("low_by_days")) else "ok"
             if last_attempt is not None:
                 latest_attempt_at = max(latest_attempt_at, last_attempt["ts"])
         if last_attempt is not None:
@@ -1326,7 +1513,6 @@ def overview_payload():
                 detail = json.loads(last_ok["detail"])
             except Exception:
                 detail = {}
-        bal = last_ok["balance"] if last_ok else None
         stations.append({
             "id": sid,
             "adapter": st["adapter"],
@@ -1335,6 +1521,7 @@ def overview_payload():
             "base_url": st["base_url"],
             "unit": st["unit"],
             "low_threshold": st["low_threshold"],
+            "days_threshold": st["days_threshold"],
             "enabled": enabled,
             "builtin": bool(st["builtin"]),
             "configured": configured,
@@ -1349,6 +1536,7 @@ def overview_payload():
             "last_attempt": last_attempt["ts"] if last_attempt else None,
             "last_ok": last_ok["ts"] if last_ok else None,
             "samples": count,
+            "consumption": cons,
         })
     conn.close()
     normal = sum(1 for x in stations if x["status"] == "ok")
@@ -1369,24 +1557,78 @@ def overview_payload():
     }
 
 
-def history_payload(sid: int):
+def _validate_range(range_key: str) -> str:
+    if range_key not in RANGE_SECONDS:
+        raise ValueError("range 仅支持 24h / 7d / 30d")
+    return range_key
+
+
+def history_payload(sid: int, range_key: str = "24h"):
+    range_key = _validate_range(range_key)
     conn = db()
     st = station_by_id(conn, sid)
     if not st:
         conn.close()
         return None
+    now = int(time.time())
+    start = now - RANGE_SECONDS[range_key]
     rows = conn.execute(
-        "SELECT ts,ok,balance,error,error_kind FROM samples WHERE station_id=? ORDER BY id DESC LIMIT 300",
-        (sid,),
+        "SELECT id,ts,ok,balance,error,error_kind FROM samples WHERE station_id=? AND ts>=? AND ts<=?"
+        " ORDER BY ts,id",
+        (sid, start, now),
     ).fetchall()
+    ok_all = [r for r in rows if r["ok"] and r["balance"] is not None]
+    pts = ok_all
+    if len(pts) > MAX_CHART_POINTS:
+        step = (len(pts) + MAX_CHART_POINTS - 1) // MAX_CHART_POINTS
+        pts = pts[::step]
+        if pts[-1]["id"] != ok_all[-1]["id"]:
+            pts.append(ok_all[-1])
+    recent = list(reversed(rows[-16:]))
+    stat = _flow_summary(_window_flow(conn, sid, start, now), start)
     conn.close()
-    rows = list(reversed(rows))
+    stat.update({"range": range_key, "attempts": len(rows), "successes": len(ok_all)})
+    ok_vals = [float(r["balance"]) for r in ok_all]
     return {
         "station": {"id": st["id"], "name": st["name"], "unit": st["unit"], "adapter": st["adapter"],
-                    "module": st["module"]},
-        "samples": [{"ts": r["ts"], "ok": bool(r["ok"]), "balance": r["balance"],
-                     "error": r["error"], "error_kind": r["error_kind"]} for r in rows],
+                    "module": st["module"], "low_threshold": st["low_threshold"],
+                    "days_threshold": st["days_threshold"]},
+        "range": range_key, "range_label": RANGE_LABELS[range_key],
+        "samples": [{"ts": r["ts"], "ok": True, "balance": r["balance"]} for r in pts],
+        "recent": [{"ts": r["ts"], "ok": bool(r["ok"]), "balance": r["balance"],
+                    "error": r["error"], "error_kind": r["error_kind"]} for r in recent],
+        "consumption": stat,
+        "low_balance": min(ok_vals) if ok_vals else None,
+        "high_balance": max(ok_vals) if ok_vals else None,
     }
+
+
+def history_csv(sid: int, range_key: str = "24h"):
+    range_key = _validate_range(range_key)
+    conn = db()
+    st = station_by_id(conn, sid)
+    if not st:
+        conn.close()
+        return None
+    now = int(time.time())
+    start = now - RANGE_SECONDS[range_key]
+    rows = conn.execute(
+        "SELECT ts,ok,balance,error,error_kind FROM samples WHERE station_id=? AND ts>=? AND ts<=?"
+        " ORDER BY ts,id",
+        (sid, start, now),
+    ).fetchall()
+    conn.close()
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(["时间", "时间戳", "状态", "余额", "单位", "错误类型", "错误信息"])
+    for r in rows:
+        bal = "" if r["balance"] is None else format(float(r["balance"]), ".12g")
+        writer.writerow([
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["ts"])),
+            r["ts"], "成功" if r["ok"] else "失败", bal, st["unit"] or "",
+            r["error_kind"] or "", r["error"] or "",
+        ])
+    return buf.getvalue().encode("utf-8-sig")
 
 
 def test_generic_station(data: dict) -> dict:
@@ -1440,6 +1682,16 @@ def create_station(data: dict) -> int:
             raise ValueError("低余额提醒线必须是数字")
         if threshold < 0:
             raise ValueError("低余额提醒线不能为负数")
+    raw_days = data.get("days_threshold", DEFAULT_DAYS_THRESHOLD)
+    if raw_days in (None, ""):
+        days_threshold = None
+    else:
+        try:
+            days_threshold = float(raw_days)
+        except (TypeError, ValueError):
+            raise ValueError("预计可用天数提醒线必须是数字")
+        if days_threshold <= 0 or days_threshold > 365:
+            raise ValueError("预计可用天数提醒线需在 0–365 天之间")
     conn = db()
     try:
         dup = conn.execute("SELECT id FROM stations WHERE lower(name)=lower(?)", (name,)).fetchone()
@@ -1449,8 +1701,9 @@ def create_station(data: dict) -> int:
         now = int(time.time())
         cur = conn.execute(
             "INSERT INTO stations(adapter,module,name,base_url,token,refresh_token,unit,low_threshold,"
-            "enabled,sort,builtin,created_at,updated_at) VALUES(?, 'external', ?, ?, ?, ?, '$', ?, 1, ?, 0, ?, ?)",
-            (adapter, name, base, token, refresh, threshold, sort, now, now),
+            "days_threshold,enabled,sort,builtin,created_at,updated_at)"
+            " VALUES(?, 'external', ?, ?, ?, ?, '$', ?, ?, 1, ?, 0, ?, ?)",
+            (adapter, name, base, token, refresh, threshold, days_threshold, sort, now, now),
         )
         conn.commit()
         return int(cur.lastrowid)
@@ -1638,13 +1891,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, alerts_payload())
             return
-        m = re.fullmatch(r"/api/stations/(\d+)/history", path)
+        m = re.fullmatch(r"/api/stations/(\d+)/history(?:\.csv)?", path)
         if m:
             if not self._require_auth():
                 return
-            data = history_payload(int(m.group(1)))
+            sid = int(m.group(1))
+            range_key = (qs.get("range") or ["24h"])[0]
+            csv_mode = path.endswith(".csv")
+            try:
+                data = history_csv(sid, range_key) if csv_mode else history_payload(sid, range_key)
+            except ValueError as e:
+                self._error(400, str(e))
+                return
             if data is None:
                 self._error(404, "站点不存在")
+            elif csv_mode:
+                self._send(200, data, ctype="text/csv; charset=utf-8", extra={
+                    "Content-Disposition": 'attachment; filename="relay-radar-%d-%s.csv"' % (sid, range_key)})
             else:
                 self._json(200, data)
             return
@@ -1867,7 +2130,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             sets = []
             vals = []
-            disable_alerts = False
+            new_enabled = bool(st["enabled"])
+            new_low = st["low_threshold"]
+            new_days = st["days_threshold"]
             if "name" in data:
                 name = str(data.get("name") or "").strip()
                 if not name or len(name) > 40:
@@ -1883,10 +2148,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 sets.append("name=?"); vals.append(name)
             if "enabled" in data:
-                enabled = 1 if data.get("enabled") else 0
-                sets.append("enabled=?"); vals.append(enabled)
-                if not enabled:
-                    disable_alerts = True
+                new_enabled = bool(data.get("enabled"))
+                sets.append("enabled=?"); vals.append(1 if new_enabled else 0)
             if not st["builtin"] and "base_url" in data:
                 try:
                     base = normalize_site_url(data.get("base_url"), st["adapter"])
@@ -1902,15 +2165,29 @@ class Handler(BaseHTTPRequestHandler):
                 raw = data.get("low_threshold")
                 if raw in (None, ""):
                     sets.append("low_threshold=NULL")
-                    disable_alerts = True
+                    new_low = None
                 else:
                     try:
                         threshold = float(raw)
                         if threshold < 0:
                             raise ValueError
-                        sets.append("low_threshold=?"); vals.append(threshold)
+                        sets.append("low_threshold=?"); vals.append(threshold); new_low = threshold
                     except (TypeError, ValueError):
                         self._error(400, "低余额阈值必须是数字")
+                        conn.close(); return
+            if "days_threshold" in data:
+                raw = data.get("days_threshold")
+                if raw in (None, ""):
+                    sets.append("days_threshold=NULL")
+                    new_days = None
+                else:
+                    try:
+                        day_threshold = float(raw)
+                        if day_threshold <= 0 or day_threshold > 365:
+                            raise ValueError
+                        sets.append("days_threshold=?"); vals.append(day_threshold); new_days = day_threshold
+                    except (TypeError, ValueError):
+                        self._error(400, "预计可用天数提醒线需在 0–365 天之间")
                         conn.close(); return
             if st["adapter"] in EXTERNAL_ADAPTERS:
                 if "token" in data and str(data.get("token") or "").strip():
@@ -1922,9 +2199,13 @@ class Handler(BaseHTTPRequestHandler):
             if sets:
                 sets.append("updated_at=?"); vals.append(int(time.time())); vals.append(sid)
                 conn.execute("UPDATE stations SET " + ", ".join(sets) + " WHERE id=?", vals)
-            if disable_alerts:
+            clear_all = not new_enabled
+            clear_balance = bool(new_enabled and new_low is None and new_days is None)
+            if clear_all:
                 conn.execute("DELETE FROM alert_state WHERE station_id=?", (sid,))
-            if sets or disable_alerts:
+            elif clear_balance:
+                conn.execute("DELETE FROM alert_state WHERE station_id=? AND scope='balance'", (sid,))
+            if sets or clear_all or clear_balance:
                 conn.commit()
             conn.close()
             self._json(200, {"ok": True})
