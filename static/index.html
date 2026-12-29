@@ -153,6 +153,8 @@ a { color: inherit; }
 .card[data-adapter="tokenfree"] { --accent: #0ea5e9; }
 .card[data-adapter="workbuddy"] { --accent: #10b981; }
 .card[data-adapter="qoder"] { --accent: #8b5cf6; }
+.card[data-adapter="zcode"] { --accent: #db2777; }
+.card[data-adapter="trae"] { --accent: #0d9488; }
 .card[data-adapter="newapi"] { --accent: #ca8a04; }
 .card[data-adapter="sub2api"] { --accent: #06b6d4; }
 .card.health-critical { border-color: rgba(239,68,68,.5); box-shadow: 0 0 0 3px rgba(239,68,68,.08), var(--shadow-sm); }
@@ -547,18 +549,21 @@ a { color: inherit; }
     unbound: ["未绑定 Token", "unbound"], pending: ["等待首次读取", "pending"], paused: ["监控已暂停", "paused"],
   };
   const failureKindLabel = { auth: "令牌失效", network: "网络异常", http: "HTTP 异常", parse: "解析异常" };
-  const adapterLetter = { bearlab: "B", tokenfree: "T", workbuddy: "W", qoder: "Q", newapi: "N", sub2api: "S" };
+  const adapterLetter = { bearlab: "B", tokenfree: "T", workbuddy: "W", qoder: "Q", zcode: "Z", trae: "R", newapi: "N", sub2api: "S" };
   const adapterKind = {
     bearlab: "外部中转 · BearLab", tokenfree: "外部中转 · TokenFree",
     workbuddy: "自部署 · WorkBuddy2API", qoder: "自部署 · Qoder2API",
+    zcode: "自部署 · ZCode2API", trae: "自部署 · Trae2API",
     newapi: "外部中转 · NewAPI 系", sub2api: "外部中转 · Sub2API 系",
   };
   const balanceKicker = {
     bearlab: "账户余额", tokenfree: "账户余额", workbuddy: "可用积分", qoder: "积分余额",
+    zcode: "剩余额度", trae: "积分余额",
     newapi: "账户余额", sub2api: "账户余额",
   };
   const accentOf = {
     bearlab: "#ffb454", tokenfree: "#55c8ff", workbuddy: "#46dda3", qoder: "#b39cff",
+    zcode: "#db2777", trae: "#0d9488",
     newapi: "#ffd166", sub2api: "#6ee7ff",
   };
   const alertKindLabel = { bark: "Bark", telegram: "Telegram", webhook: "Webhook" };
@@ -714,6 +719,16 @@ a { color: inherit; }
     }
     if (s.adapter === "qoder" && m.accounts_total != null) {
       return (m.accounts_enabled ?? 0) + " / " + m.accounts_total + " 个账号启用";
+    }
+    if (s.adapter === "zcode" && m.accounts_total != null) {
+      let t = (m.accounts_active ?? 0) + " / " + m.accounts_total + " 个账号可用";
+      if (m.accounts_cooling) t += " · " + m.accounts_cooling + " 个冷却中";
+      return t + " · 额度每日重置";
+    }
+    if (s.adapter === "trae" && m.accounts_total != null) {
+      let t = m.accounts_total + " 个账号";
+      if (m.accounts_checked_in != null) t += " · " + m.accounts_checked_in + " 个已签到";
+      return t;
     }
     if (s.module === "external") {
       if (s.read_status === "unbound") return "还没有绑定登录 Token";

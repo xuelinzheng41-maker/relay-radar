@@ -113,8 +113,12 @@ sudo systemctl enable --now relay-radar
 | `RELAY_RADAR_WB_URL` | `http://127.0.0.1:7863` | WorkBuddy2API 网关地址 |
 | `RELAY_RADAR_QODER_ACCOUNTS` | `/opt/qoder2api-hub/accounts` | Qoder2API 账号 JSON 目录（读取 `credits`） |
 | `RELAY_RADAR_QODER_PING` | `http://127.0.0.1:8790/ping` | Qoder2API 健康检查地址 |
+| `RELAY_RADAR_ZCODE_ROOT` | `/opt/zcode2api` | ZCode2API 部署目录（读取 `.env` 里的管理员口令，登录后读账户额度） |
+| `RELAY_RADAR_ZCODE_URL` | `http://127.0.0.1:6789` | ZCode2API 网关地址 |
+| `RELAY_RADAR_TRAE_ROOT` | `/opt/trae2api-hub` | Trae2API 部署目录（读取 `accounts/settings.json` 里的面板 API Key） |
+| `RELAY_RADAR_TRAE_URL` | `http://127.0.0.1:8791` | Trae2API 网关地址 |
 
-四个内置适配器（BearLab、TokenFree、WorkBuddy2API、Qoder2API）开箱即用；如果不用自部署适配器，可在面板里暂停它们，或只在需要时配置对应环境变量。外部站采集与 Telegram 通知默认经 `RELAY_RADAR_PROXY` 访问。
+六个内置适配器（BearLab、TokenFree、WorkBuddy2API、Qoder2API、ZCode2API、Trae2API）开箱即用；如果不用自部署适配器，可在面板里暂停它们，或只在需要时配置对应环境变量。外部站采集与 Telegram 通知默认经 `RELAY_RADAR_PROXY` 访问。
 
 ## 使用方式
 
@@ -190,6 +194,8 @@ pwsh scripts/build-helper.ps1      # Windows PowerShell
 | `tokenfree` | 外部内置 | `GET /api/v1/auth/me` 的 `balance`（美元）；`/lotteryd/v1/me/points` 的 `balance` 是积分，仅作辅助信息 |
 | `workbuddy` | 自部署内置 | `GET /panel/api/overview`，汇总未禁用账号的 `credits` |
 | `qoder` | 自部署内置 | 读取账号 JSON 的 `credits.remain_effective`（或 `remain`），并检查 `/ping` |
+| `zcode` | 自部署内置 | `POST /api/auth/login`（口令取自部署 `.env`）后 `GET /api/accounts`，汇总 `status=active` 账号的 `remaining`（Token，每日重置） |
+| `trae` | 自部署内置 | `GET /credits/summary`（面板 API Key），汇总各账号 `credits_remain_effective`；不触发上游刷新 |
 | `newapi` | 通用外部 | Bearer / Cookie JSON；自动识别 CNY/USD/CUSTOM/TOKENS 显示 |
 | `sub2api` | 通用外部 | Bearer access_token + 可选 refresh_token；`balance` 为账户余额 |
 

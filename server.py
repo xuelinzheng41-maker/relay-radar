@@ -40,6 +40,10 @@ WB_CONFIG = Path(os.environ.get("RELAY_RADAR_WB_CONFIG", "/opt/workbuddy2api-pan
 WB_URL = os.environ.get("RELAY_RADAR_WB_URL", "http://127.0.0.1:7863").rstrip("/")
 QODER_ACCOUNTS_DIR = Path(os.environ.get("RELAY_RADAR_QODER_ACCOUNTS", "/opt/qoder2api-hub/accounts"))
 QODER_PING = os.environ.get("RELAY_RADAR_QODER_PING", "http://127.0.0.1:8790/ping")
+ZCODE_ROOT = Path(os.environ.get("RELAY_RADAR_ZCODE_ROOT", "/opt/zcode2api"))
+ZCODE_URL = os.environ.get("RELAY_RADAR_ZCODE_URL", "http://127.0.0.1:6789").rstrip("/")
+TRAE_ROOT = Path(os.environ.get("RELAY_RADAR_TRAE_ROOT", "/opt/trae2api-hub"))
+TRAE_URL = os.environ.get("RELAY_RADAR_TRAE_URL", "http://127.0.0.1:8791").rstrip("/")
 SESSION_TTL = 14 * 24 * 3600
 ALERT_COOLDOWN_SECONDS = max(0, int(os.environ.get("RELAY_RADAR_ALERT_COOLDOWN_SECONDS", "3600")))
 ALERT_MAX_ATTEMPTS = 3
@@ -93,14 +97,18 @@ ALERT_QUEUE: "queue.Queue[dict]" = queue.Queue()
 # --------------------------------------------------------------------------
 
 SEEDS = [
-    # adapter, module, name, base_url, unit, sort
-    ("bearlab", "external", "BearLab", "https://bearlab.ai", "¥", 10),
-    ("tokenfree", "external", "TokenFree", "https://tokenfree.dev", "$", 20),
-    ("workbuddy", "selfhosted", "WorkBuddy2API", "http://127.0.0.1:7863", "积分", 30),
-    ("qoder", "selfhosted", "Qoder2API", "http://127.0.0.1:8790", "积分", 40),
+    # adapter, module, name, base_url, unit, sort, low_threshold
+    ("bearlab", "external", "BearLab", "https://bearlab.ai", "¥", 10, None),
+    ("tokenfree", "external", "TokenFree", "https://tokenfree.dev", "$", 20, None),
+    ("workbuddy", "selfhosted", "WorkBuddy2API", "http://127.0.0.1:7863", "积分", 30, None),
+    ("qoder", "selfhosted", "Qoder2API", "http://127.0.0.1:8790", "积分", 40, None),
+    # ZCode quota is a per-day token allowance that resets at midnight, so the floor is
+    # roughly two accounts' daily grant (~8M tokens each), not one day of spend.
+    ("zcode", "selfhosted", "ZCode2API", "http://127.0.0.1:6789", "Token", 45, 16000000.0),
+    ("trae", "selfhosted", "Trae2API", "http://127.0.0.1:8791", "积分", 46, 1000.0),
 ]
 
-BUILTIN_ADAPTERS = {"bearlab", "tokenfree", "workbuddy", "qoder"}
+BUILTIN_ADAPTERS = {"bearlab", "tokenfree", "workbuddy", "qoder", "zcode", "trae"}
 TOKEN_ADAPTERS = {"bearlab", "tokenfree", "newapi", "sub2api"}
 GENERIC_ADAPTERS = ("newapi", "sub2api")
 
@@ -295,15 +303,15 @@ def init_db() -> None:
         )
         conn.commit()
     now = int(time.time())
-    for adapter, module, name, base_url, unit, sort in SEEDS:
+    for adapter, module, name, base_url, unit, sort, threshold in SEEDS:
         exists = conn.execute(
             "SELECT 1 FROM stations WHERE adapter=? AND builtin=1", (adapter,)
         ).fetchone()
         if not exists:
             conn.execute(
-                "INSERT INTO stations(adapter,module,name,base_url,unit,sort,builtin,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,1,?,?)",
-                (adapter, module, name, base_url, unit, sort, now, now),
+                "INSERT INTO stations(adapter,module,name,base_url,unit,low_threshold,sort,builtin,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,1,?,?)",
+                (adapter, module, name, base_url, unit, threshold, sort, now, now),
             )
     conn.execute(
         "UPDATE stations SET rate_enabled=0 WHERE adapter NOT IN ('bearlab','tokenfree','newapi','sub2api')"
@@ -1077,11 +1085,128 @@ def collect_qoder(st) -> tuple[float, dict]:
     }
 
 
+_ZCODE_SESSION = {"token": "", "at": 0.0}
+_ZCODE_LOCK = threading.Lock()
+
+
+def _zcode_admin_password() -> str:
+    env_file = ZCODE_ROOT / ".env"
+    try:
+        text = env_file.read_text(encoding="utf-8")
+    except OSError:
+        raise AdapterError("读取不到 ZCode2API 配置（%s）" % env_file, "local")
+    for line in text.splitlines():
+        if line.strip().startswith("ZCODE2API_ADMIN_PASSWORD="):
+            pw = line.split("=", 1)[1].strip().strip('"').strip("'")
+            if pw:
+                return pw
+    raise AdapterError("ZCode2API 配置里没有管理员密码，读不到面板余额", "local")
+
+
+def _zcode_token(force: bool = False) -> str:
+    """Admin session for the read-only panel call; cached so polls are not logins."""
+    with _ZCODE_LOCK:
+        if not force and _ZCODE_SESSION["token"] and time.time() - _ZCODE_SESSION["at"] < 1800:
+            return _ZCODE_SESSION["token"]
+        try:
+            data = http_json(ZCODE_URL + "/api/auth/login", method="POST",
+                             body={"password": _zcode_admin_password()},
+                             use_proxy=False, timeout=15)
+        except AdapterError as e:
+            if e.kind == "auth":
+                raise AdapterError("ZCode2API 管理员密码不正确，读不到面板余额", "auth") from None
+            raise
+        token = str((data or {}).get("token") or "") if isinstance(data, dict) else ""
+        if not token:
+            raise AdapterError("ZCode2API 管理员登录响应异常", "parse")
+        _ZCODE_SESSION.update({"token": token, "at": time.time()})
+        return token
+
+
+def _num(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def collect_zcode(st) -> tuple[float, dict]:
+    """Sum remaining token quota across active ZCode2API accounts (panel view)."""
+    token = _zcode_token()
+    try:
+        data = http_json(ZCODE_URL + "/api/accounts", token, use_proxy=False, timeout=15)
+    except AdapterError as e:
+        if e.status in (401, 403):
+            data = http_json(ZCODE_URL + "/api/accounts", _zcode_token(force=True),
+                             use_proxy=False, timeout=15)
+        else:
+            raise
+    if not isinstance(data, list):
+        raise AdapterError("ZCode2API 账号列表响应异常（顶层：%s）" % _top_keys(data), "parse")
+    accounts = [a for a in data if isinstance(a, dict)]
+    active = [a for a in accounts if a.get("status") == "active"]
+    if not active:
+        raise AdapterError("ZCode2API 没有可用的活跃账号", "local")
+    remaining = sum(_num(a.get("remaining")) for a in active)
+    checked = max([int(a.get("balance_checked_at") or 0) for a in active] + [0])
+    expiries = [int(a.get("card_expires_at") or 0) for a in active if a.get("card_expires_at")]
+    return remaining, {
+        "source": "zcode2api_panel",
+        "accounts_total": len(accounts),
+        "accounts_active": len(active),
+        "accounts_cooling": sum(1 for a in active if a.get("cooldown_until")),
+        "quota_total": sum(_num(a.get("total")) for a in active),
+        "quota_pending": sum(_num(a.get("pending_total")) for a in active),
+        "balance_checked_at": (checked // 1000) or None,
+        "card_expires_at": (min(expiries) // 1000) if expiries else None,
+    }
+
+
+def _trae_api_key() -> str:
+    path = TRAE_ROOT / "accounts" / "settings.json"
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        raise AdapterError("读取不到 Trae2API 配置（%s）" % path, "local")
+    keys = cfg.get("api_keys") if isinstance(cfg, dict) else None
+    for item in keys or []:
+        if isinstance(item, str) and item.strip():
+            return item.strip()
+        if isinstance(item, dict) and str(item.get("key") or "").strip():
+            return str(item["key"]).strip()
+    raise AdapterError("Trae2API 还没设置面板 API Key，读不到积分汇总", "local")
+
+
+def collect_trae(st) -> tuple[float, dict]:
+    """Read Trae2API's registered credit summary (no upstream refresh on our side)."""
+    data = http_json(TRAE_URL + "/credits/summary", _trae_api_key(), use_proxy=False, timeout=15)
+    if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
+        raise AdapterError("Trae2API 积分汇总响应异常（顶层：%s）" % _top_keys(data), "parse")
+    accounts = [a for a in data["accounts"] if isinstance(a, dict)]
+    if not accounts:
+        raise AdapterError("Trae2API 还没有登记过账号积分", "local")
+
+    def _eff(a):
+        v = a.get("credits_remain_effective")
+        return _num(v) if v is not None else _num(a.get("credits_remain"))
+
+    by_realm = data.get("by_realm") if isinstance(data.get("by_realm"), dict) else {}
+    return sum(_eff(a) for a in accounts), {
+        "source": "trae2api_panel",
+        "accounts_total": len(accounts),
+        "accounts_checked_in": sum(1 for a in accounts if a.get("checked_in")),
+        "credits_by_realm": {str(k): round(_num(v), 2) for k, v in by_realm.items()},
+        "credits_updated": max((str(a.get("updated_iso") or "") for a in accounts), default="") or None,
+    }
+
+
 COLLECTORS = {
     "bearlab": collect_bearlab,
     "tokenfree": collect_tokenfree,
     "workbuddy": collect_workbuddy,
     "qoder": collect_qoder,
+    "zcode": collect_zcode,
+    "trae": collect_trae,
     "newapi": collect_newapi,
     "sub2api": collect_sub2api,
 }
